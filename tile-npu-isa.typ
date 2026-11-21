@@ -69,7 +69,7 @@ Operation 列使用的函数记号:
   | `not`,`and`, `or`, `xor`   | 逐元素按位取反/与/或/异或                                     |
   | `quant_q8s32(...)` 等      | 量化与反量化函数, 定义见 @quantization                        |
   | `fma(A, B, C)`             | 融合乘加 $A × B + C$, 单次舍入; 仅 f32                        |
-  | $sum_j$, $min_j$, $max_j$  | 对下标 $j$ 归约: 求和/取小/取大                               |
+  | $sum_j$, $min_j$, $max_j$  | 对下标 $j$ 规约: 求和/取小/取大                               |
   | $"sumsq"_j$                | 对下标 $j$ 求平方和                                           |
   | $max_j abs(...)$           | 对下标 $j$ 取绝对值最大                                       |
   | $op("argmax")_j$           | 对下标 $j$ 取最大值索引                                       |
@@ -82,7 +82,7 @@ Operation 列使用的函数记号:
   | `rcp_approx(A)`            | f32 近似 $1 / x$; 同上                                        |
   | `rsqrt_approx(A)`          | f32 近似 $1 / sqrt(x)$; 同上                                  |
   | `decode_scalar(xS)`        | 将 Scalar 寄存器 `xS` 的值截取元素位宽, 按目的 dtype 解释     |
-  | `tree_reduce(...)`         | 相邻两两归约树, 定义见 @reduce-areduce                        |
+  | `tree_reduce(...)`         | 相邻两两规约树, 定义见 @reduce-areduce                        |
   | `add_f32_rne(a, b)`        | f32 加法, 单次 RNE 舍入, 定义见 @reduce-areduce               |
   | `pair_max`/`pair_min`      | 规约取大/取小, 定义见 @reduce-areduce                         |
   | `absmax_leaf(x)`           | NaN 视为 +0, 否则取绝对值, 定义见 @reduce-areduce             |
@@ -629,7 +629,7 @@ for 0 <= i < R:
         memory[addr(i,j)] ← CS[i,j]
 ```
 
-其中 `CS` 是源 Tile 或 Acc. 内存 view 的有效范围等于寄存器的有效区域, 访存恰好覆盖 $R times C$ 个元素, 不存在越界元素.
+其中 `CS` 是源 Tile 或 Acc. 内存视图的有效范围等于寄存器的有效区域, 整块访存恰好覆盖 $R times C$ 个元素.
 
 ==== 转置 <transpose>
 
@@ -664,7 +664,7 @@ $
   op("gaddr")(i,j) = "base_addr" + "vS"[i] dot "row_stride_bytes" + j dot "col_stride_bytes"
 $
 
-目的第 `i` 行以 `vS[i]` 为内存行索引, 按 `row_stride_bytes` 定位该行 (如 embedding 表中 token `vS[i]` 对应的行), 再按 `col_stride_bytes` 逐列加载元素. 两个 stride 的含义与矩阵整块访存一致, 同一内存 view 可共用描述符:
+目的第 `i` 行以 `vS[i]` 为内存行索引, 按 `row_stride_bytes` 定位该行 (如 embedding 表中 token `vS[i]` 对应的行), 再按 `col_stride_bytes` 逐列加载元素. 两个步长的含义与矩阵整块访存一致, 两种访问可共用同一内存视图的描述符.
 
 ```text
 for 0 <= i < rows(CD):
@@ -710,7 +710,7 @@ for 0 <= j < len(CS):
     memory[addr(j)] ← CS[j]
 ```
 
-内存 view 的有效长度即绑定的 `VC.len`, 访存恰好覆盖有效长度的元素.
+向量访存恰好访问内存视图中的 `VC.len` 个元素.
 
 == 访存后地址自增
 
@@ -731,11 +731,9 @@ gather 不触发递增. load 的递增量按目的 `CD` 的有效范围计算, s
 
 == 示例
 
-以下示例组合使用上述访存形式和地址自增行为.
-
 === Embedding 查表
 
-Embedding 查表使用 gather 加载: token ID 先作为 `u32` 向量由 `vload` 载入 Vec32, 再由 `tload.gather` 索引出 embedding 行, 由 `vload.gather` 索引出对应的 scale:
+`v1` 保存一组 `u32` token ID. 两条 gather 指令使用同一组 ID, 分别读取对应的 embedding 行和 scale.
 
 ```asm
 vload        v1            # vm1 指向 ids 块
@@ -887,7 +885,7 @@ for 0 <= j < cols(aS):
 
 只有 `vD` 的有效 lane 被写入, 其他 lane 保持原值.
 
-== Scalar 与 Vector lane 操作 <lane-move>
+== Scalar 与 Vec32 的 lane 操作 <lane-move>
 
 ```asm
 vextract   xD, S[lane]
@@ -895,7 +893,7 @@ vinsert    D[lane], xS
 vbroadcast D, S[lane]
 ```
 
-在 Scalar 与 Vector 的单个 lane 之间读写数据, 或将一个 lane 广播到整个向量. `lane` 可以是立即数, 也可以由 Scalar 寄存器提供.
+在 Scalar 与 Vec32 的单个 lane 之间搬运数据, 或将一个 lane 广播到整个向量. `lane` 可以是立即数, 也可以由 Scalar 寄存器提供.
 
 Scalar 结果的扩展规则由源 dtype 决定:
 
@@ -1310,15 +1308,18 @@ $ "rsqrt_approx"(x) = 1 / sqrt(x) $
 
 == 向量广播 <elementwise-bcast>
 
-矩阵目的 D 与矩阵源 A 遵循逐元素公共约束 (同域, 同 dtype, 同有效 shape); 向量源 S 的 dtype 与矩阵相同, 按行广播时 `len(S)` 等于 `rows(D)`, 按列广播时等于 `cols(D)`.
+目的矩阵 `D` 和源矩阵 `A` 都是 Acc, 有效行数和列数分别相同. 向量源 `S` 是 Vec32, 三个操作数的 `dtype` 相同. `.byrow` 取 `S[i]` 作用于第 `i` 行, 要求 `len(S) = rows(D)`. `.bycol` 取 `S[j]` 作用于第 `j` 列, 要求 `len(S) = cols(D)`.
 
-=== 按行广播
-
-向量广播只支持 Acc 与 Vec32; 向量的第 i 个元素广播到矩阵第 i 行.
 
 向量广播使用 R3 格式; `E_BCAST` 的 `[27:26]` 保留为 0; `DIR` 选择按行/按列:
 
 #rivet-encoding-figure(e-bcast-schema, caption: [向量广播格式 (E_BCAST)])
+
+=== 按行广播
+
+```asm
+aopv.byrow aD, aA, vS
+```
 
 #instruction-table(
   columns: (1.2fr, 0.5fr, 2fr, 2fr),
@@ -1512,7 +1513,7 @@ mask 使用 R4 格式; `[16:12]` 为 fill, `FS` 选择其来源 (立即数 `fill
   | `vmaskx.tail`  | R4      | 同 `mask.tail`, fill 由 Scalar 提供                | fill 由 Scalar `xFill` 提供, 可为任意值.                  |
 ]
 
-mask 指令将源数据的某些位置替换为指定 fill 值. `mask` 的 fill 为 5-bit 立即数编码 `fill5`, 按下表解码后转换为目的 dtype; `maskx` 的 fill 由 Scalar 寄存器提供, 可为任意值.
+`mask` 的填充值由 5-bit 立即数 `fill5` 指定, 按下表解码后转换为目的 `dtype`. `maskx` 从 Scalar 寄存器读取填充值, 可取任意值.
 
 #manual-table(
   columns: (1fr, 1fr, 3fr),
@@ -1546,7 +1547,7 @@ amask.triu  D, S, xDelta, fill
 amaskx.triu D, S, xDelta, xFill
 ```
 
-`mask.tail` 的边界 `nRows` 和 `nCols` (有效行数, 列数) 打包在一个 Scalar 寄存器 `xBounds` 中 (`[31:0]` = `nRows`, `[63:32]` = `nCols`, 是寄存器内坐标, 并非内存 view); `amask.tril`/`amask.triu` 的 `xDelta` 为有符号 Scalar 值.
+矩阵 `mask.tail` 的边界以寄存器内坐标表示. Scalar 寄存器 `xBounds` 的低 32 位给出保留的行数 `nRows`, 高 32 位给出保留的列数 `nCols`. `amask.tril` 和 `amask.triu` 的 `xDelta` 为有符号 Scalar 值.
 
 向量 mask:
 
@@ -1915,17 +1916,17 @@ $ "aD"[i,j] = op("f32")("tS"[i,j]) times "vScale"[i]. $
 
 == Acc/Vec32 的 drain 反量化 <quantization-dequant>
 
-`adequant` / `vdequant` 使用 QNT 的 `funct3 = 011/101`, 将 `i32` 部分和反量化为独立的 `f32` 目的寄存器:
+`adequant` 和 `vdequant` 分别使用 QNT 的 `funct3 = 011` 和 `101`. 两条指令均读取 `i32` 部分和, 写入 `f32` 结果.
 
 ```asm
 adequant aD, aS, vCol, vRow
 vdequant vD, vS, vCol, vRow
 ```
 
-`adequant` 与 `vdequant` 分别针对 Acc 和 Vec32 执行反量化，源操作数（`aS` / `vS`）类型固定为 `i32`，目的操作数（`aD` / `vD`）类型固定为 `f32`。`vCol` 和 `vRow` 均为 `f32` 类型的 Vec32 寄存器。`adequant` 执行时需满足 `vCol.len = cols(aD)` 且 `vRow.len = rows(aD)`；`vdequant` 需满足 `vCol.len = len(vD)` 且 `vRow.len = 1`（仅读取 `vRow[0]`）。
+`vCol` 和 `vRow` 都是 `f32` Vec32 寄存器. `adequant` 每列使用一个列 scale, 每行使用一个行 scale, 因此要求 `vCol.len = cols(aD)`, `vRow.len = rows(aD)`. `vdequant` 的所有有效 lane 共用 `vRow[0]`, 要求 `vCol.len = len(vD)`, `vRow.len = 1`.
 
 #note[
-  允许 `aD == aS` / `vD == vS`。执行时按 `i32` 读入原值、按 `f32` 写回新值。在指令成功执行时，需要将对应 `ac[aD].dtype` 或 `vc[vD].dtype` 就地更新为 `f32`，配置寄存器的其他控制/状态字段保持不变。
+  源和目的可以是同一寄存器 (`aD == aS` 或 `vD == vS`). 指令按 `i32` 读取原值, 按 `f32` 写回结果. 成功执行后, 对应的 `ac[aD].dtype` 或 `vc[vD].dtype` 更新为 `f32`, 其余配置字段保持原值.
 ]
 
 `adequant` 先按行乘 `vRow`, 再按列乘 `vCol`, 两次乘法分别按 RNE 舍入, 对每个有效元素执行:
