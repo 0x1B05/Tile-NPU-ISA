@@ -771,7 +771,6 @@ vload.gather v2, v1        # vm2 指向 table_scale
   | `{t,a,v}copy`   | R2      | D[p] = S[p]     | 复制同域 Tile/Acc/Vec32 的有效数据.          |
   | `ainsert.row`   | R4      | D[rd,j] = S[j]  | 将 Vec32 写入 Acc 的指定行.                  |
   | `aextract.row`  | R4      | D[j] = S[rs,j]  | 从 Acc 指定行提取到 Vec32.                   |
-  | `vextract`      | R4      | xD = S[lane]    | 将 Vec32 的指定 lane 提取到 Scalar.          |
   | `vinsert`       | R4      | D[lane] = xS    | 将 Scalar 值写入 Vec32 的指定 lane.          |
   | `vbroadcast`    | R4      | D[j] = S[lane]  | 将源 Vec32 的一个 lane 广播到目的有效区域.   |
 ]
@@ -798,15 +797,14 @@ vload.gather v2, v1        # vm2 指向 table_scale
   columns: (0.6fr, 2.3fr, 0.8fr, 0.8fr, 1fr),
   caption: [ROW_LANE_MOVE 的操作],
 )[
-  | funct3  | 指令                       | D5      | S5      | index5     |
-  | 000     | `ainsert.row aD[rd], vS`   | Acc     | Vec32   | 目的行     |
-  | 001     | `aextract.row vD, aS[rs]`  | Vec32   | Acc     | 源行       |
-  | 010     | `vextract xD, vS[lane]`    | Scalar  | Vec32   | 源 lane    |
-  | 011     | `vinsert vD[lane], xS`     | Vec32   | Scalar  | 目的 lane  |
-  | 100     | `vbroadcast vD, vS[lane]`  | Vec32   | Vec32   | 源 lane    |
+  | funct3  | 指令                       | D5     | S5      | index5     |
+  | 000     | `ainsert.row aD[rd], vS`   | Acc    | Vec32   | 目的行     |
+  | 001     | `aextract.row vD, aS[rs]`  | Vec32  | Acc     | 源行       |
+  | 011     | `vinsert vD[lane], xS`     | Vec32  | Scalar  | 目的 lane  |
+  | 100     | `vbroadcast vD, vS[lane]`  | Vec32  | Vec32   | 源 lane    |
 ]
 
-`funct3 = 101..111` 保留.
+`funct3` 为 `010` 或 `101..111` 的编码均保留, 与 `IS` 取值无关.
 
 == 填充指令 <fill-instr>
 
@@ -899,29 +897,14 @@ for 0 <= j < cols(aS):
 
 只有 `vD` 的有效 lane 被写入, 其他 lane 保持原值.
 
-== Scalar 与 Vec32 的 lane 操作 <lane-move>
+== Vec32 lane 操作 <lane-move>
 
 ```asm
-vextract   xD, S[lane]
 vinsert    D[lane], xS
 vbroadcast D, S[lane]
 ```
 
-在 Scalar 与 Vec32 的单个 lane 之间搬运数据, 或将一个 lane 广播到整个向量. `lane` 可以是立即数, 也可以由 Scalar 寄存器提供.
-
-Scalar 结果的扩展规则由源 dtype 决定:
-
-```text
-i32: 符号扩展到 64 bit;
-u32: 零扩展到 64 bit;
-f32: 低 32 bit 写入浮点位模式, 高 32 bit 清零.
-```
-
-`extract` 操作:
-
-```text
-x[xD] ← S[lane]
-```
+`vinsert` 将 Scalar 值写入 Vec32 的指定 lane, `vbroadcast` 将源 Vec32 的一个 lane 广播到目的有效区域. `lane` 可以是立即数, 也可以由 Scalar 寄存器提供.
 
 `insert` 操作:
 
@@ -2018,7 +2001,6 @@ Scalar 指令集为 RV64IM, 其指令不在本清单. 各类尚未定义的变�
   | `vcopy`         | R2      | @copy-instr    |
   | `ainsert.row`   | R4      | @row-move-acc  |
   | `aextract.row`  | R4      | @row-move-acc  |
-  | `vextract`      | R4      | @lane-move     |
   | `vinsert`       | R4      | @lane-move     |
   | `vbroadcast`    | R4      | @lane-move     |
 ]

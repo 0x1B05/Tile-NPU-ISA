@@ -348,7 +348,7 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0011": "ROW_LANE_MOVE"}}
       27-26: {name: "rsv2", description: must be 0}
       25: {name: IS}
-      24-22: {name: funct3, description: op, values: {"000": "ainsert.row", "001": "aextract.row", "010": "vextract", "011": "vinsert", "100": "vbroadcast", "101": "reserved", "110": "reserved", "111": "reserved"}}
+      24-22: {name: funct3, description: op, values: {"000": "ainsert.row", "001": "aextract.row", "010": "reserved", "011": "vinsert", "100": "vbroadcast", "101": "reserved", "110": "reserved", "111": "reserved"}}
       21-17: {name: reserved5, description: must be 0}
       16-12:
         name: index5
