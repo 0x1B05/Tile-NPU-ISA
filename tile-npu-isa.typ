@@ -141,11 +141,11 @@ Tile, Vec32 和 Scalar 各有 32 个寄存器, Acc 有 16 个; Tile/Acc 的物�
     columns: (1fr, 0.6fr, 1fr, 0.4fr, 2fr),
     caption: [访存描述符],
   )[
-    | 寄存器类型            | 汇编名称     | 绑定或适用对象    | 位宽     | 配置字段                                                                   |
-    | :-------------------: | :----------: | :---------------: | -------- | -------------------------------------------------------------------------- |
-    | TM: Tile 访存描述符   | `tm0..tm31`  | `tm[i]` ↔ `t[i]`  | 128 bit  | `base_addr`, `row_stride_bytes`, `col_stride_bytes`, `transform`, `flags`  |
-    | AM: Acc 访存描述符    | `am0..am15`  | `am[i]` ↔ `a[i]`  | 128 bit  | `base_addr`, `row_stride_bytes`, `col_stride_bytes`, `transform`, `flags`  |
-    | VM: Vec32 访存描述符  | `vm0..vm31`  | `vm[i]` ↔ `v[i]`  | 96 bit   | `base_addr`, `stride_bytes`, `flags`                                       |
+    | 寄存器类型            | 汇编名称     | 绑定或适用对象    | 位宽    | 配置字段                                               |
+    | :-------------------: | :----------: | :---------------: | ------- | ------------------------------------------------------ |
+    | TM: Tile 访存描述符   | `tm0..tm31`  | `tm[i]` ↔ `t[i]`  | 96 bit  | `base_addr`, `row_stride_bytes`, `flags`, `transform`  |
+    | AM: Acc 访存描述符    | `am0..am15`  | `am[i]` ↔ `a[i]`  | 96 bit  | `base_addr`, `row_stride_bytes`, `flags`               |
+    | VM: Vec32 访存描述符  | `vm0..vm31`  | `vm[i]` ↔ `v[i]`  | 96 bit  | `base_addr`, `stride_bytes`, `flags`                   |
   ],
 )<mem-desc>
 
@@ -169,19 +169,19 @@ $ op("addr")(j) = "base_addr" + j dot "stride_bytes" $
 
 - `base_addr` 是逻辑坐标 $[0, 0]$ 处元素的字节地址.
 - `row_stride_bytes` 是行坐标增加 1 时的字节步长.
-- `col_stride_bytes` 是列坐标增加 1 时的字节步长.
-- `transform` 指定访存坐标变换, 见 @transpose.
-- `flags` 的位 `[1:0]` 为自增模式 `inc_mode`, 其余位保留. `00` 不自增, `01` 在访存完成后沿行方向更新 `base_addr`, `10` 沿列方向更新, `11` 保留. 递增量见 @mem-increment.
+- 每行元素连续存放. 元素字节数 `elem_bytes` 对 Tile 为 1, 对 Acc 为 4.
+- 仅 `TM` 有 `transform` 字段, 用于指定访存坐标变换, 见 @transpose.
+- `flags` 的位 `[1:0]` 为自增模式 `inc_mode`, 其余位保留. `00` 不自增, `01` 在访存完成后沿内存行方向更新 `base_addr`, `10` 沿内存列方向更新, `11` 保留. 递增量见 @mem-increment.
 
 对二维 TM/AM, 内存元素地址定义为:
 
 $
-  op("addr")(i,j) = "base_addr" + i dot "row_stride_bytes" + j dot "col_stride_bytes"
+  op("addr")(i,j) = "base_addr" + i dot "row_stride_bytes" + j dot "elem_bytes"
 $
 
-其中 $i$, $j$ 为当前 Tile 或 Acc 内的局部坐标.
+其中 $i$, $j$ 为内存视图中的行、列坐标 (正常访问时与 Tile 或 Acc 内的局部坐标一致).
 
-计算配置寄存器 `TC`、`AC` 和 `VC` 均为 32 bit. 矩阵访存描述符 `TM` 和 `AM` 为 128 bit, 向量访存描述符 `VM` 为 96 bit. 位段分配如下.
+计算配置寄存器 `TC`、`AC` 和 `VC` 均为 32 bit. 访存描述符 `TM`、`AM` 和 `VM` 均为 96 bit. 位段分配如下.
 
 #rivet-c-figure(tc-schema, caption: [TC 计算配置寄存器位段])
 
@@ -190,8 +190,13 @@ $
 #rivet-c-figure(vc-schema, caption: [VC 计算配置寄存器位段])
 
 #rivet-tm-figure(
-  (tm-0-schema, tm-1-schema, tm-2-schema, tm-3-schema),
-  caption: [TM/AM 矩阵访存描述符位段],
+  (tm-0-schema, tm-1-schema, tm-2-schema),
+  caption: [TM 矩阵访存描述符位段],
+)
+
+#rivet-tm-figure(
+  (tm-0-schema, am-1-schema, tm-2-schema),
+  caption: [AM 矩阵访存描述符位段],
 )
 
 #rivet-tm-figure(
@@ -431,19 +436,19 @@ ISA 按四个数据域及其数据流划分功能. 下表列出正文定义的�
 `field3` 字段编号按配置类型解释. 表中 `-` 表示该配置类型下未定义的字段编号, 编码为保留编码.
 
 #manual-table(
-  columns: (1fr, 1.2fr, 1.2fr, 1.2fr, 1.8fr, 1.6fr),
+  columns: (0.9fr, 0.9fr, 0.9fr, 0.8fr, 1.75fr, 1.75fr, 1.35fr),
   caption: [配置字段编号 (field3)],
 )[
-  | `field3`  | TC      | AC      | VC     | TM/AM             | VM            |
-  | --------- | ------- | ------- | ------ | ----------------- | ------------- |
-  | `000`     | dtype   | dtype   | dtype  | base_addr         | base_addr     |
-  | `001`     | rows    | rows    | len    | row_stride_bytes  | stride_bytes  |
-  | `010`     | cols    | cols    | -      | col_stride_bytes  | flags         |
-  | `011`     | layout  | layout  | -      | transform         | -             |
-  | `100`     | -       | -       | -      | flags             | -             |
-  | `101`     | -       | -       | -      | -                 | -             |
-  | `110`     | -       | -       | -      | -                 | -             |
-  | `111`     | -       | -       | -      | -                 | -             |
+  | `field3`  | TC      | AC      | VC     | TM                | AM                | VM            |
+  | --------- | ------- | ------- | ------ | ----------------- | ----------------- | ------------- |
+  | `000`     | dtype   | dtype   | dtype  | base_addr         | base_addr         | base_addr     |
+  | `001`     | rows    | rows    | len    | row_stride_bytes  | row_stride_bytes  | stride_bytes  |
+  | `010`     | cols    | cols    | -      | flags             | flags             | flags         |
+  | `011`     | layout  | layout  | -      | transform         | -                 | -             |
+  | `100`     | -       | -       | -      | -                 | -                 | -             |
+  | `101`     | -       | -       | -      | -                 | -                 | -             |
+  | `110`     | -       | -       | -      | -                 | -                 | -             |
+  | `111`     | -       | -       | -      | -                 | -                 | -             |
 ]
 
 写配置的 `cfg.setx`, `cfg.copy`, `cfg.setw` 使用 `D5` 指定起始目的配置寄存器, `N5[16:12]` 指定最后一个目的配置寄存器相对于起始寄存器的偏移. 汇编操作数 `N` 直接编码到 `N5` ($0 <= N <= 31$), 写入范围为 `C[D5]` 至 `C[D5 + N]`, 包含两端: 相对编号 0 是起始寄存器, 1 是其下一个寄存器. 下文伪代码用 `D` 表示 `D5`, 用 `C[D..D + N]` 表示按上述范围选中的全部目的配置寄存器.
@@ -462,7 +467,7 @@ cfg.seti C, field, imm
     C[field] ← v
 ```
 
-其中 `v` 为 64-bit 位模式. `row_stride_bytes`、`col_stride_bytes`、`stride_bytes` 按有符号 32-bit 值保存; `base_addr` 保存 u48 位模式, 要求 `v` 的 bit 63:47 全为 0 或全为 1, 写入时取低 48 bit; 其他字段按各自的合法取值或枚举编码校验. 校验针对扩展后的完整值进行, 通过后按字段位宽写入.
+其中 `v` 为 64-bit 位模式. `row_stride_bytes` 和 `stride_bytes` 按有符号 32-bit 值保存; `base_addr` 保存 u48 位模式, 要求 `v` 的 bit 63:47 全为 0 或全为 1, 写入时取低 48 bit; 其他字段按各自的合法取值或枚举编码校验. 校验针对扩展后的完整值进行, 通过后按字段位宽写入.
 
 例如 `imm16 = 0xfffc` 表示 $-4$, 扩展后为 `0xfffffffffffffffc`: 写入步长字段时得到 $-4$, 写入 `base_addr` 时得到 48-bit 地址 `0xfffffffffffc`; 写入 `rows` 时超出 $[1, 32]$ 的合法范围.
 
@@ -661,7 +666,7 @@ load:  tD[i,j] ← memory[addr(j,i)]
 store: memory[addr(j,i)] ← tS[i,j]
 ```
 
-只有 `tload` 和 `tstore` 支持转置. `aload`、`astore` 和 `tload.gather` 要求 `transform = normal`.
+转置访问在内存中覆盖 `cols` 行, 每行连续访问 `rows` 字节. `tload.gather` 要求 `transform = normal`.
 
 === Gather 加载 <mem-gather>
 
@@ -675,10 +680,10 @@ gather 的索引向量为 `vS` (Vec32), `vS` 对应的 `VC.dtype` 须为 `u32`. 
 `tload.gather` 使用 `tD` 绑定的 `TC` 配置与 `TM` 描述符, 访存地址定义为:
 
 $
-  op("gaddr")(i,j) = "base_addr" + "vS"[i] dot "row_stride_bytes" + j dot "col_stride_bytes"
+  op("gaddr")(i,j) = "base_addr" + "vS"[i] dot "row_stride_bytes" + j
 $
 
-目的第 `i` 行以 `vS[i]` 为内存行索引, 按 `row_stride_bytes` 定位该行 (如 embedding 表中 token `vS[i]` 对应的行), 再按 `col_stride_bytes` 逐列加载元素. 两个步长的含义与矩阵整块访存一致, 两种访问可共用同一内存视图的描述符.
+目的第 `i` 行以 `vS[i]` 为内存行索引, 按 `row_stride_bytes` 定位该行 (如 embedding 表中 token `vS[i]` 对应的行), 再连续加载该行的元素. gather 与矩阵整块访存可共用同一内存视图的描述符.
 
 ```text
 for 0 <= i < rows(tD):
@@ -728,18 +733,19 @@ for 0 <= j < len(vS):
 
 == 访存后地址自增 <mem-increment>
 
-启用自增时, 访存指令完成后更新描述符的 `base_addr`. 下表中的 `R`、`C`、`L` 分别表示访存操作数的有效行数、列数和 lane 数. load 取目的寄存器的配置, store 取源寄存器的配置.
+启用自增时, 访存指令完成后更新描述符的 `base_addr`. 下表中的 `R`、`C`、`L` 分别表示访存操作数的有效行数、列数和 lane 数. load 取目的寄存器的配置, store 取源寄存器的配置. 自增方向按内存视图解释.
 
 #manual-table(
-  columns: (1.2fr, 1fr, 2fr),
+  columns: (1.2fr, 1.7fr, 1.4fr),
   caption: [访存后 base_addr 递增量],
 )[
-  | 访问形式             | 自增模式     | 递增量                    |
-  | -------------------- | ------------ | ------------------------- |
-  | 矩阵整块 load/store  | 沿行 (`01`)  | $R$ × `row_stride_bytes`  |
-  | 矩阵整块 load/store  | 沿列 (`10`)  | $C$ × `col_stride_bytes`  |
-  | 向量 load/store      | `inc` = 1    | $L$ × `stride_bytes`      |
+  | 访问形式          | 沿内存行 (`01`)           | 沿内存列 (`10`)     |
+  | ----------------- | ------------------------- | ------------------- |
+  | 矩阵整块 (正常)   | $R$ × `row_stride_bytes`  | $C$ × `elem_bytes`  |
+  | Tile 整块 (转置)  | $C$ × `row_stride_bytes`  | $R$ 字节            |
 ]
+
+向量 load/store 在 `inc` = 1 时递增 $L$ × `stride_bytes`. 更新后的基地址须能以 u48 表示, 否则报告非法配置.
 
 gather 不触发自增. 后续指令使用该描述符更新后的基地址. 例如, 循环读取相邻权重块时, 可以反复使用同一个描述符.
 
@@ -755,7 +761,7 @@ tload.gather t0, v1        # tm0 指向 embedding 表
 vload.gather v2, v1        # vm2 指向 table_scale
 ```
 
-`tm0` 的 `base_addr` 指向表原点, `row_stride_bytes` 为相邻 token 之间的字节跨步, `col_stride_bytes` 为 embedding 维方向的字节跨步; `vm2` 的 `stride_bytes` 为相邻 token scale 之间的字节跨步.
+`tm0` 的 `base_addr` 指向表原点, `row_stride_bytes` 为相邻 token 之间的字节跨步, 各 token 的 embedding 元素连续存放; `vm2` 的 `stride_bytes` 为相邻 token scale 之间的字节跨步.
 
 = 填充与搬运 <data-movement>
 

@@ -18,7 +18,7 @@
 #let tm-0-schema = load-schema(descriptors, "tm-0")
 #let tm-1-schema = load-schema(descriptors, "tm-1")
 #let tm-2-schema = load-schema(descriptors, "tm-2")
-#let tm-3-schema = load-schema(descriptors, "tm-3")
+#let am-1-schema = load-schema(descriptors, "am-1")
 #let vm-0-schema = load-schema(descriptors, "vm-0")
 #let vm-1-schema = load-schema(descriptors, "vm-1")
 #let vm-2-schema = load-schema(descriptors, "vm-2")
@@ -96,7 +96,7 @@
   kind: "bits",
 )
 
-// Descriptor figures: TM/AM split across four words, VM across three.
+// Memory descriptors are shown as three 32-bit words.
 #let rivet-tm-figure(rows, caption: none) = schema-rows-figure(rivet-desc-config, rows, caption: caption)
 
 // Compute config register figures.

@@ -1,5 +1,5 @@
 # Config registers and memory descriptors: TC/AC (32-bit), VC (32-bit),
-# TM/AM (128-bit, split into tm-0..tm-3), VM (96-bit, vm-0..vm-2).
+# TM/AM/VM (96-bit, split into three 32-bit words).
 colors:
   tc:
     "7-0": "240,214,148"
@@ -30,13 +30,15 @@ colors:
     "31-0": "240,214,148"
   tm-1:
     "47-32": "240,214,148"
-    "51-48": "192,200,210"
-    "59-52": "163,200,177"
+    "55-48": "163,200,177"
+    "59-56": "192,200,210"
     "63-60": "230,230,230"
   tm-2:
     "95-64": "238,183,150"
-  tm-3:
-    "127-96": "222,184,203"
+  am-1:
+    "47-32": "240,214,148"
+    "55-48": "163,200,177"
+    "63-56": "230,230,230"
 
 structures:
   tc:
@@ -71,19 +73,21 @@ structures:
     start: 32
     ranges:
       63-60: {name: reserved}
-      59-52: {name: flags, description: "[1:0] = inc_mode: post-access base_addr increment", values: {"0": "inc: none", "1": "inc: rows (rows x row_stride)", "2": "inc: cols (cols x col_stride)", "3-255": "reserved"}}
-      51-48: {name: tf, description: transform, values: {"0": "normal", "1": "transpose", "2-15": "reserved"}}
+      59-56: {name: tf, description: transform, values: {"0": "normal", "1": "transpose", "2-15": "reserved"}}
+      55-48: {name: flags, description: "[1:0] = inc_mode: post-access base_addr increment", values: {"0": "inc: none", "1": "inc: memory rows", "2": "inc: memory cols", "3-255": "reserved"}}
       47-32: {name: base_hi, description: "base_addr [47:32]"}
   tm-2:
     bits: 32
     start: 64
     ranges:
       95-64: {name: row_stride_bytes, description: "signed, in bytes"}
-  tm-3:
+  am-1:
     bits: 32
-    start: 96
+    start: 32
     ranges:
-      127-96: {name: col_stride_bytes, description: "signed, in bytes"}
+      63-56: {name: reserved}
+      55-48: {name: flags, description: "[1:0] = inc_mode: post-access base_addr increment", values: {"0": "inc: none", "1": "inc: memory rows", "2": "inc: memory cols", "3-255": "reserved"}}
+      47-32: {name: base_hi, description: "base_addr [47:32]"}
   vm-0:
     bits: 32
     ranges:
