@@ -12,16 +12,11 @@
   ),
 ))
 
-#let tc-schema = load-schema(descriptors, "tc")
-#let ac-schema = load-schema(descriptors, "ac")
+#let mc-schema = load-schema(descriptors, "mc")
 #let vc-schema = load-schema(descriptors, "vc")
-#let tm-0-schema = load-schema(descriptors, "tm-0")
-#let tm-1-schema = load-schema(descriptors, "tm-1")
-#let tm-2-schema = load-schema(descriptors, "tm-2")
-#let am-1-schema = load-schema(descriptors, "am-1")
-#let vm-0-schema = load-schema(descriptors, "vm-0")
-#let vm-1-schema = load-schema(descriptors, "vm-1")
-#let vm-2-schema = load-schema(descriptors, "vm-2")
+#let md-0-schema = load-schema(descriptors, "md-0")
+#let md-1-schema = load-schema(descriptors, "md-1")
+#let err-flags-schema = load-schema(descriptors, "err-flags")
 
 #let fmt-r4-schema = load-schema(formats, "fmt-r4")
 #let fmt-r3-schema = load-schema(formats, "fmt-r3")
@@ -30,10 +25,8 @@
 #let fmt-z-schema = load-schema(formats, "fmt-z")
 
 #let cfg-seti-schema = load-schema(chapters, "cfg-seti")
-#let cfg-setx-schema = load-schema(chapters, "cfg-setx")
-#let cfg-get-schema = load-schema(chapters, "cfg-get")
-#let cfg-copy-setw-schema = load-schema(chapters, "cfg-copy-setw")
-#let cfg-getw-schema = load-schema(chapters, "cfg-getw")
+#let cfg-reg-schema = load-schema(chapters, "cfg-reg")
+#let cfg-bind-schema = load-schema(chapters, "cfg-bind")
 #let m-blk-schema = load-schema(chapters, "m-blk")
 #let m-gather-schema = load-schema(chapters, "m-gather")
 
@@ -41,6 +34,7 @@
 #let reg-move-schema = load-schema(chapters, "reg-move")
 #let row-lane-move-schema = load-schema(chapters, "row-lane-move", deps: ("index-imm", "index-x"))
 #let mma-schema = load-schema(chapters, "mma")
+#let drain-schema = load-schema(chapters, "drain")
 #let red-schema = load-schema(chapters, "red")
 #let vreduce-argmax-schema = load-schema(chapters, "vreduce-argmax")
 #let areduce-argmax-schema = load-schema(chapters, "areduce-argmax")
@@ -96,11 +90,12 @@
   kind: "bits",
 )
 
-// Memory descriptors are shown as three 32-bit words.
+// Memory descriptors are shown as two 32-bit words.
 #let rivet-tm-figure(rows, caption: none) = schema-rows-figure(rivet-desc-config, rows, caption: caption)
 
-// Compute config register figures.
+// Compute config figures and wide 1-bit flag register figures.
 #let rivet-c-figure(doc, caption: none) = schema-figure(rivet-compute-config, doc, caption: caption)
+#let rivet-flags-figure(doc, caption: none) = schema-figure(rivet-encoding-config, doc, caption: caption)
 
 // Per-family encoding figures in body chapters.
 #let rivet-encoding-figure(doc, caption: none) = schema-figure(rivet-encoding-config, doc, caption: caption)
