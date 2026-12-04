@@ -204,7 +204,7 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0000": "E_BIN"}}
       27-26: {name: dom2, description: data domain (00/10 reserved), values: {"01": "Acc", "11": "Vec32"}}
       25: {name: BX}
-      24-21: {name: funct4, description: "{G, op3}"}
+      24-21: {name: funct4, description: "{G, op3} (0=arith, 1=bitwise)"}
       20-19: {name: rsv2, description: must be 0}
       18-17: {name: dt2, description: "element dtype (G=1 must be 00)", values: {"00": "f32", "01": "i32", "10": "u32 (min/max)", "11": "reserved"}}
       16-12:
@@ -226,9 +226,9 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0101": "E_BCAST"}}
       27-26: {name: rsv2, description: must be 0}
       25: {name: DIR, description: broadcast direction, values: {"0": "byrow", "1": "bycol"}}
-      24-21: {name: funct4, description: "{G, op3}"}
+      24-21: {name: funct4, description: "{G, op3}; G=1 reserved", values: {"0000": "add", "0001": "sub", "0010": "mul", "0100": "min", "0101": "max"}}
       20-19: {name: rsv2, description: must be 0}
-      18-17: {name: dt2, description: "element dtype (G=1 must be 00)", values: {"00": "f32", "01": "i32", "10": "u32 (min/max)", "11": "reserved"}}
+      18-17: {name: dt2, description: element dtype, values: {"00": "f32", "01": "i32", "10": "u32 (min/max)", "11": "reserved"}}
       16-12: {name: S5, description: "vector src (Vec32)"}
       11-7: {name: A5, description: matrix src1 A}
       6-2: {name: D5, description: matrix dst D}
@@ -239,7 +239,7 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0001": "E_UNARY"}}
       27-26: {name: dom2, description: data domain (00/10 reserved), values: {"01": "Acc", "11": "Vec32"}}
       25: {name: "0", description: must be 0}
-      24-22: {name: funct3, description: op, values: {"000": "not", "001": "abs", "010": "neg", "011": "exp2.approx", "100": "rcp.approx", "101": "rsqrt.approx", "110": "reserved", "111": "reserved"}}
+      24-22: {name: funct3, description: "op (101..111 reserved)", values: {"000": "abs", "001": "neg", "010": "exp2.approx", "011": "rcp.approx", "100": "rsqrt.approx"}}
       21-19: {name: rsv3, description: must be 0}
       18-17: {name: dt2, description: "dtype for abs/neg (others 00)", values: {"00": "f32", "01": "i32", "10": "reserved", "11": "reserved"}}
       16-12: {name: rsv5, description: must be 0}
@@ -274,8 +274,8 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0011": "E_R4"}}
       27-26: {name: dom2, description: "data domain (Tile reserved)", values: {"00": "reserved", "01": "Acc", "11": "Vec32", "10": "reserved"}}
       25: {name: "0", description: must be 0}
-      24-22: {name: funct3, description: "op (Acc/Vec32 only)", values: {"000": "select", "001": "fmadd (f32)"}}
-      21-17: {name: M5/C5, description: "4th operand: mask M (select) / addend C (fmadd)"}
+      24-22: {name: funct3, description: "op (010..111 reserved)", values: {"000": "vselect (Vec32 only)", "001": "fmadd (Acc/Vec32, f32)"}}
+      21-17: {name: M5/C5, description: "4th operand: mask M (vselect) / addend C (fmadd)"}
       16-12: {name: B5, description: src2 B}
       11-7: {name: A5, description: src1 A}
       6-2: {name: D5, description: dst D}
@@ -328,8 +328,8 @@ structures:
     bits: 32
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0001": "FILL_IMM"}}
-      27-26: {name: dom2, description: data domain, values: {"00": "Tile", "01": "Acc", "10": "reserved", "11": "Vec32"}}
-      25-23: {name: funct3, description: fill mode, values: {"000": "f32 (BF16->f32, Acc/Vec32)", "001": "int (sext, low 8b/32b)"}}
+      27-26: {name: dom2, description: data domain (00/10 reserved), values: {"01": "Acc", "11": "Vec32"}}
+      25-23: {name: funct3, description: fill mode, values: {"000": "f32 (BF16->f32)", "001": "i32 (sign-extended imm16)"}}
       22-7: {name: imm16, description: fill imm}
       6-2: {name: D5, description: dst reg}
       1-0: {name: q, description: "space tag (01)"}
@@ -337,7 +337,7 @@ structures:
     bits: 32
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0010": "REG_MOVE"}}
-      27-26: {name: dom2, description: data domain, values: {"00": "Tile", "01": "Acc", "10": "reserved", "11": "Vec32"}}
+      27-26: {name: dom2, description: data domain (00/10 reserved), values: {"01": "Acc", "11": "Vec32"}}
       25: {name: "0", description: must be 0}
       24-22: {name: funct3, description: op, values: {"001": "fillx", "010": "copy"}}
       21-12: {name: reserved10, description: must be 0}
@@ -394,7 +394,7 @@ structures:
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0001": "AREDUCE", "0010": "VREDUCE"}}
       27-25: {name: reserved3, description: must be 0}
-      24-22: {name: funct3, description: "reduce op (100 uses the R4 argmax form)", values: {"000": "sum", "001": "max", "010": "min", "011": "sumsq", "100": "reserved in R2", "101": "absmax (AREDUCE)"}}
+      24-22: {name: funct3, description: "reduce op (101..111 reserved)", values: {"000": "sum", "001": "max", "010": "sumsq", "011": "argmax (R4)", "100": "absmax (AREDUCE only)"}}
       21-12: {name: reserved10, description: must be 0}
       11-7: {name: S5, description: "src (Acc/Vec32, f32)"}
       6-2: {name: D5, description: "dst (Vec32, f32)"}
@@ -404,7 +404,7 @@ structures:
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0010": "VREDUCE"}}
       27-25: {name: reserved3, description: must be 0}
-      24-22: {name: funct3, description: "100 = argmax"}
+      24-22: {name: funct3, description: "011 = argmax"}
       21-17: {name: reserved5, description: must be 0}
       16-12: {name: vVal5, description: "dst vVal (Vec32 f32)"}
       11-7: {name: S5, description: "src vS (Vec32 f32)"}
@@ -415,7 +415,7 @@ structures:
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0001": "AREDUCE"}}
       27-25: {name: reserved3, description: must be 0}
-      24-22: {name: funct3, description: "100 = argmax"}
+      24-22: {name: funct3, description: "011 = argmax"}
       21-17: {name: reserved5, description: must be 0}
       16-12: {name: vVal5, description: "dst vVal (Vec32 f32)"}
       11-7: {name: S5, description: "src aS (Acc f32)"}
@@ -447,11 +447,11 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0110": "CFG_REG"}}
       27-26: {name: sel2, description: config pool, values: {"00": "MC", "01": "VC", "10": "MD", "11": "reserved"}}
       25: {name: TF, description: "MD setx tf (0=normal, 1=transpose); others 0"}
-      24-22: {name: funct3, description: "op (011..111 reserved)", values: {"000": "setx", "001": "copy", "010": "setw (MC/MD)"}}
+      24-22: {name: funct3, description: "op (001..111 reserved)", values: {"000": "setx"}}
       21-17: {name: rsv5, description: must be 0}
       16-12: {name: B5, description: "xCols (mc.setx); others 0"}
-      11-7: {name: A5, description: "xS (setx/setw) / cfgS (copy)"}
-      6-2: {name: D5, description: "destination config slot cfgD (0..7)"}
+      11-7: {name: A5, description: "Scalar src (xRows/xLen/xStride)"}
+      6-2: {name: D5, description: "destination config slot (0..7)"}
       1-0: {name: q, description: "space tag (10)"}
   cfg-bind:
     bits: 32
