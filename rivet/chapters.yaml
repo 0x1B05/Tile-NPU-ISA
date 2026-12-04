@@ -375,7 +375,7 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0100": "CFG_SETI"}}
       27-26: {name: sel2, description: config pool, values: {"00": "MC", "01": "VC", "10": "MD", "11": "reserved"}}
       25-23: {name: funct3, description: "MC/VC: 000; MD: 000=normal, 001=transpose"}
-      22-7: {name: imm16, description: "MC: {0,cols6,rows6}; VC: {0,len6}; MD: sext(stride)"}
+      22-7: {name: imm16, description: "MC: {0,cols6,rows6}; VC: {0,len6}; MD: zext(stride)"}
       6-2: {name: slot5, description: "slot 0..7 (0 ignored)"}
       1-0: {name: q, description: "space tag (10)"}
   cfg-reg:

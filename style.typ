@@ -29,6 +29,7 @@
 }
 
 #let callout(fill, accent, body) = block(
+  width: 100%,
   fill: fill,
   stroke: (left: 3pt + accent),
   inset: 9pt,
@@ -90,9 +91,9 @@
   stroke: 0.35pt + luma(195),
 )
 
-// Markdown columns: Instruction | Format | Section.
+// Markdown columns: Instruction | Format | Encoding | Section.
 #let instruction-index = manual-table.with(
-  columns: (2.4fr, 0.6fr, 2fr),
+  columns: (1.75fr, 0.42fr, 1.55fr, 1.48fr),
   inset: 3.5pt,
   stroke: 0.35pt + luma(195),
 )

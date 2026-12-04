@@ -12,10 +12,6 @@
   ),
 ))
 
-#let mc-schema = load-schema(descriptors, "mc")
-#let vc-schema = load-schema(descriptors, "vc")
-#let md-0-schema = load-schema(descriptors, "md-0")
-#let md-1-schema = load-schema(descriptors, "md-1")
 #let err-flags-schema = load-schema(descriptors, "err-flags")
 
 #let fmt-r-schema = load-schema(formats, "fmt-r")
@@ -63,8 +59,6 @@
   full-page: false,
 )
 
-#let rivet-compute-config = make-rivet-config(15, 25)
-#let rivet-desc-config = make-rivet-config(10, 28)
 #let rivet-encoding-config = make-rivet-config(26, 32)
 #let rivet-format-config = make-rivet-config(30, 30, margins: (28, 28, 28, 28))
 
@@ -87,11 +81,7 @@
   kind: "bits",
 )
 
-// Memory descriptors are shown as two 32-bit words.
-#let rivet-tm-figure(rows, caption: none) = schema-rows-figure(rivet-desc-config, rows, caption: caption)
-
-// Compute config figures and wide 1-bit flag register figures.
-#let rivet-c-figure(doc, caption: none) = schema-figure(rivet-compute-config, doc, caption: caption)
+// Wide 1-bit flag register figures.
 #let rivet-flags-figure(doc, caption: none) = schema-figure(rivet-encoding-config, doc, caption: caption)
 
 // Per-family encoding figures in body chapters.
