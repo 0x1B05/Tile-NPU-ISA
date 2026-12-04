@@ -43,7 +43,6 @@
 #let e-bin-schema = load-schema(chapters, "e-bin", deps: ("reg-b", "reg-x"))
 #let e-bcast-schema = load-schema(chapters, "e-bcast")
 #let e-unary-schema = load-schema(chapters, "e-unary")
-#let e-cmp-schema = load-schema(chapters, "e-cmp", deps: ("reg-b", "reg-x"))
 #let e-r4-schema = load-schema(chapters, "e-r4")
 #let e-mask-schema = load-schema(chapters, "e-mask", deps: ("fill-imm", "fill-x"))
 
