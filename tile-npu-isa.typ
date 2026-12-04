@@ -108,7 +108,7 @@ Operation 列使用的函数记号:
 
 上述五类寄存器构成五个数据域. 标量域由 RV64IM 指令集操作 (见 @scalar-sync); 其余数据域的操作由本手册定义.
 
-`Tile` 保存 8-bit 原始位模式, `Acc` 和 `Vec32` 保存无类型的 32-bit 原始位模式. 逐元素运算、向量广播、融合乘加和规约的算术操作使用 `f32`. `Vec32` 也保存 `argmax` 生成的 `u32` 索引以及 `gather` 读取的 `u32` 索引. `adrain.i32` 与 `vdrain.i32` 分别将原始 `i32` 位模式写入 `Acc` 与 `Vec32`.
+`Tile` 保存 8-bit 原始位模式, `Acc` 和 `Vec32` 保存无类型的 32-bit 原始位模式. 逐元素运算、向量广播、融合乘加和规约的算术操作使用 `f32`. `Vec32` 也保存 `argmax` 生成的 `u32` 索引以及 `gather` 读取的 `u32` 索引.
 
 Tile、Vec32 和 Scalar 各有 32 个寄存器, Acc 有 16 个, MatAcc 定义 `c0..c3` 共 4 个. Tile、Acc 和 MatAcc 的最大尺寸为 32 行 $times$ 32 列, Vec32 为 32 lane; 有效尺寸 `rows`、`cols`、`len` 的合法范围为 $[1, 32]$.
 
@@ -244,7 +244,7 @@ ISA 按五个数据域及其数据流划分功能. 下表列出正文定义的�
   | 地址与访存    | 内存 ↔ `t/a/v`                                          | 由标量基址与绑定 `MD` 执行整块与 gather 访存     | `{t,a,v}{load,store}` #linebreak() `{t,v}load.gather`                                             |
   | 初始化与搬运  | 域内 #linebreak() `a` ↔ `v` #linebreak() Scalar ↔ lane  | 填充, 复制, 行搬运, lane 搬运和广播              | `{a,v}{fill,fillx,copy}` #linebreak() `a{insert,extract}.row` #linebreak() `v{insert,broadcast}`  |
   | 矩阵乘与流出  | `t` × `t` → `c` #linebreak() `c` → `a/v`                | `i8` 矩阵乘/点积 (`i32` 累加) 与反量化流出       | `mma`, `vmma` #linebreak() `adrain`, `vdrain`                                                     |
-  | 逐元素与广播  | `a/v` 同域 #linebreak() Acc ↔ Vec32 广播                | `f32` 算术、近似特殊函数与掩码填充               | `{a,v}op`, `{a,v}fmadd` #linebreak() `.byrow`, `.bycol` #linebreak() `mask`, `maskx`              |
+  | 逐元素与广播  | `a/v` 同域 #linebreak() Acc ↔ Vec32 广播                | `f32` 算术、近似特殊函数与掩码填充               | `{a,v}op`, `{a,v}fmadd` #linebreak() `.byrow`, `.bycol` #linebreak() `mask`                       |
   | 规约          | `a` → `v` #linebreak() `v` → `v`                        | 行规约, 向量规约, 平方和和 argmax                | `areduce` #linebreak() `vreduce`                                                                  |
   | 量化与反量化  | `a` ↔ `t`                                               | Acc 与 Tile 之间的按行量化/反量化                | `aquant.rows.q8s32` #linebreak() `tdequant.rows.f32`                                              |
   | 同步与结束    | 后端 → 完成边界 #linebreak() kernel → 完成              | 访存, 矩阵单元, 全后端完成以及 kernel 生命周期   | `fence.mem`, `fence.sa`, `fence.all` #linebreak() `kernel.end`                                    |
@@ -320,7 +320,6 @@ ISA 按五个数据域及其数据流划分功能. 下表列出正文定义的�
   | --------- | ------------------------------------------------------------------------------------- |
   | `dom2`    | 架构数据域选择: `00/01/11` 依次表示 Tile/Acc/Vec32; `10` 保留                         |
   | `BX`      | 第二源选择 (`B`/`xS` 二选一): `0` 选择同域寄存器 `B`, `1` 选择 Scalar 寄存器 `xS`     |
-  | `FS`      | fill 来源选择: `0` 选择立即数 `fill5`, `1` 选择 Scalar 寄存器 `xFill`                 |
   | `IS`      | 索引来源选择: `0` 选择 `index5` 中的立即数, `1` 选择由 `index5` 指定的 Scalar 寄存器  |
   | `LS`      | load/store 选择: `0` 表示 load, `1` 表示 store                                        |
   | `DIR`     | 广播方向: `0` 表示按行, `1` 表示按列                                                  |
@@ -371,7 +370,7 @@ ISA 按五个数据域及其数据流划分功能. 下表列出正文定义的�
 + `reserved` 字段必须为 0, 非零组合为保留编码;
 + 操作数字段中的寄存器编号合法范围按域决定: Tile/Vec32/Scalar 为 `0..31`, Acc 为 `0..15`, MatAcc (`c`) 为 `0..3` (`4..7` 预留), 配置槽 `MC`/`VC`/`MD` 为 `0..7`; 超出合法范围的编码为保留编码;
 + 译码按 `q` → `major4` → `funct3`/`funct4` → `sel3` 分层: 操作数字段位置全局固定 (`D5` 在 `[6:2]`, 第一源/`xBase` 在 `[11:7]`, 第二源/索引/`vIdx`/`vCol`/`N5` 在 `[16:12]`), 寄存器读取可在译码完成前开始;
-+ `sel3` 内高位优先放域选择 (`dom2`) 或配置池选择 (`sel2`), 变体位 (`BX`, `FS`, `IS`, `DIR`, `TF`, `BM`) 固定占 `[25]`.
++ `sel3` 内高位优先放域选择 (`dom2`) 或配置池选择 (`sel2`), 变体位 (`BX`, `IS`, `DIR`, `TF`, `BM`) 固定占 `[25]`.
 
 = 标量与同步 <scalar-sync>
 
@@ -647,7 +646,7 @@ vload.gather v2, (xScl), v1        # md0: stride = 4B
 
 `fill` 使用 I 格式, `major4 = FILL_IMM`, `funct3[25:23] = 000`. `001..111` 保留.
 
-#rivet-encoding-figure(fill-imm-schema, caption: [fill 格式 (FILL_IMM, I)])
+#rivet-encoding-figure(fill-instr-schema, caption: [fill 格式 (FILL_IMM, I)])
 
 `fillx`/`copy` 占用 `major4 = REG_MOVE`, 使用 R2 格式. `FILL_IMM` 和 `REG_MOVE` 的 `dom2` 取 `01` (Acc) 或 `11` (Vec32), `00`/`10` 保留:
 
@@ -780,7 +779,7 @@ for 0 <= j < len(D):
 
 = 矩阵乘、点积与累加器流出 <matrix>
 
-本章定义 `i8` 矩阵乘、Tile 行点积以及 `MatAcc` 累加器流出指令. 矩阵乘与点积写入逻辑累加器 `MatAcc` (`c0..c3`), 累加结果为 `i32`; `adrain` / `vdrain` 将 `c0..c3` 经反量化或格式转换输出到 `Acc` 或 `Vec32`.
+本章定义 `i8` 矩阵乘、Tile 行点积以及 `MatAcc` 累加器流出指令. 矩阵乘与点积将 `i32` 结果写入 `MatAcc` (`c0..c3`). 流出指令将累加结果转换为 `f32`, 写入 `Acc` 或 `Vec32`.
 
 #instruction-table(
   columns: (1.4fr, 0.45fr, 2.5fr, 1.9fr),
@@ -795,11 +794,9 @@ for 0 <= j < len(D):
   | `adrain`        | R4      | $"aD"[i,j] = op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$   | 将 `cS` 反量化为 `f32` 写入 `Acc`.                 |
   | `adrain.add`    | R4      | $"aD"[i,j] += op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$  | 将 `cS` 反量化为 `f32` 并累加到 `Acc`.             |
   | `adrain.f32`    | R4      | $"aD"[i,j] = op("f32")("cS"[i,j])$                                   | 将 `cS` 无 scale 转为 `f32` 写入 `Acc`.            |
-  | `adrain.i32`    | R4      | $"aD"[i,j] = "cS"[i,j]$                                              | 将 `cS` 原始 `i32` 写入 `Acc`.                     |
   | `vdrain`        | R4      | $"vD"[j] = op("f32")("cS"[0,j]) times "xRow" times "vCol"[j]$        | 将 1 行 `cS` 反量化为 `f32` 写入 `Vec32`.          |
   | `vdrain.add`    | R4      | $"vD"[j] += op("f32")("cS"[0,j]) times "xRow" times "vCol"[j]$       | 将 1 行 `cS` 反量化为 `f32` 并累加到 `Vec32`.      |
   | `vdrain.f32`    | R4      | $"vD"[j] = op("f32")("cS"[0,j])$                                     | 将 1 行 `cS` 无 scale 转为 `f32` 写入 `Vec32`.     |
-  | `vdrain.i32`    | R4      | $"vD"[j] = "cS"[0,j]$                                                | 将 1 行 `cS` 原始 `i32` 写入 `Vec32`.              |
 ]
 
 == 矩阵乘与点积格式 (`MMA`)
@@ -904,7 +901,7 @@ for 0 <= j < N:
 
 == 累加器流出 (`DRAIN`) <matrix-drain>
 
-`DRAIN` 将 `MatAcc` 寄存器 `cS` (`c0..c3`) 中的 `i32` 累加结果经反量化或格式转换写出到 `Acc` (`adrain`, `MV = 0`) 或 `Vec32` (`vdrain`, `MV = 1`). 流出操作为*非破坏性读取*, 不修改 `cS` 的值与有效状态 (直到下次 `mma.nt.zero cS` / `vmma.nt.zero cS` 覆盖).
+`DRAIN` 读取 `MatAcc` 寄存器 `cS` (`c0..c3`) 的 `i32` 累加结果, 经反量化或无 scale 转换得到 `f32`, 写入 `Acc` (`MV = 0`) 或 `Vec32` (`MV = 1`). 流出操作保留 `cS` 的数据与有效状态.
 
 #rivet-encoding-figure(drain-schema, caption: [累加器流出格式 (DRAIN, R4)])
 
@@ -912,12 +909,10 @@ for 0 <= j < N:
 adrain       aD, cS, vRow, vCol
 adrain.add   aD, cS, vRow, vCol
 adrain.f32   aD, cS
-adrain.i32   aD, cS
 
 vdrain       vD, cS, xRow, vCol
 vdrain.add   vD, cS, xRow, vCol
 vdrain.f32   vD, cS
-vdrain.i32   vD, cS
 ```
 
 形状与状态校验 (不满足时触发 `CFG_USAGE_ERR`):
@@ -926,7 +921,7 @@ vdrain.i32   vD, cS
 - `adrain*` (`MV = 0`): 要求 `rows(aD) == rows(cS)`、`cols(aD) == cols(cS)`; `adrain` 与 `adrain.add` 还要求 `len(vRow) == rows(cS)`、`len(vCol) == cols(cS)`.
 - `vdrain*` (`MV = 1`): 要求 `rows(cS) == 1`、`len(vD) == cols(cS)`; `vdrain` 与 `vdrain.add` 还要求 `len(vCol) == cols(cS)` (行 scale 直接取 `x[xRow]` 的低 32 bit `f32` 位模式).
 
-各 `funct3` 的执行语义 (`funct3 = 100..111` 保留):
+`funct3 = 011..111` 保留. 其余编码的执行语义如下.
 
 - `adrain` (`funct3 = 000`) / `adrain.add` (`funct3 = 001`): 先转 `f32`, 再按行乘 `vRow`, 再按列乘 `vCol`, 两次乘法分别按 RNE 舍入; `.add` 进一步将结果按 `f32` RNE 累加到目的 `aD` 原值:
 
@@ -954,7 +949,6 @@ for 0 <= j < len(vD):
 ```
 
 - `adrain.f32` / `vdrain.f32` (`funct3 = 010`): 无 scale 转换为 `f32` (`round_f32(f32(cS[...]))`), 编码中 `Row5 = 0`, `vCol5 = 0`.
-- `adrain.i32` / `vdrain.i32` (`funct3 = 011`): 原始 `i32` 位模式导出 (`cS[...]`), 编码中 `Row5 = 0`, `vCol5 = 0`.
 
 #example[
   沿 K 维分块累加并反量化输出到 `a0`; 若按 K 维分组量化 (不同组使用不同 scale), 可用 `adrain.add` 将各组反量化结果直接累加到同一 `f32` 目标寄存器:
@@ -1028,11 +1022,11 @@ D[p] ← op(A[p], value)
 
 == 基础操作集合 <elementwise-ops>
 
-`E_BIN` 和 `E_BCAST` 共用下表的 `funct4[24:21]` 编码.
+下表列出 `E_BIN` 的 `funct4[24:21]` 编码. `E_BCAST` 使用相同的 `0000..0010` 编码, `0011..1111` 保留.
 
 #manual-table(
   columns: (1fr, 2fr),
-  caption: [二元操作与向量广播的操作编码],
+  caption: [二元操作编码 (E_BIN)],
 )[
   | `funct4`      | `f32` 操作  |
   | ------------- | ----------- |
@@ -1177,7 +1171,7 @@ $ "rsqrt_approx"(x) = 1 / sqrt(x) $
 
 目的矩阵 `D` 和源矩阵 `A` 都是 Acc, 有效形状相同, 向量源 `S` 是 Vec32. `.byrow` 取 `S[i]` 作用于第 `i` 行, 要求 `len(S) = rows(D)`. `.bycol` 取 `S[j]` 作用于第 `j` 列, 要求 `len(S) = cols(D)`.
 
-向量广播使用 R3 格式. `E_BCAST` 的 `[27:26]` 和 `rsv4[20:17]` 必须为 0. `DIR` 选择按行或按列, `funct4` 按 @elementwise-ops 选择 `f32` 运算.
+向量广播使用 R3 格式. `E_BCAST` 的 `[27:26]` 和 `rsv4[20:17]` 必须为 0. `DIR` 选择按行或按列, `funct4` 按 @elementwise-ops 的编码选择 `add`、`sub` 或 `mul`.
 
 #rivet-encoding-figure(e-bcast-schema, caption: [向量广播格式 (E_BCAST)])
 
@@ -1191,13 +1185,11 @@ aopv.byrow aD, aA, vS
   columns: (1.2fr, 0.5fr, 2fr, 2fr),
   caption: [向量按行广播指令],
 )[
-  | Instruction    | Format  | Operation                   | Summary            |
-  | :------------: | :-----: | --------------------------- | ------------------ |
-  | `aaddv.byrow`  | R3      | D[i,j] = A[i,j] + S[i]      | 向量按行广播加法.  |
-  | `asubv.byrow`  | R3      | D[i,j] = A[i,j] - S[i]      | 向量按行广播减法.  |
-  | `amulv.byrow`  | R3      | D[i,j] = A[i,j] × S[i]      | 向量按行广播乘法.  |
-  | `aminv.byrow`  | R3      | D[i,j] = min(A[i,j], S[i])  | 向量按行广播取小.  |
-  | `amaxv.byrow`  | R3      | D[i,j] = max(A[i,j], S[i])  | 向量按行广播取大.  |
+  | Instruction    | Format  | Operation               | Summary            |
+  | :------------: | :-----: | ----------------------- | ------------------ |
+  | `aaddv.byrow`  | R3      | D[i,j] = A[i,j] + S[i]  | 向量按行广播加法.  |
+  | `asubv.byrow`  | R3      | D[i,j] = A[i,j] - S[i]  | 向量按行广播减法.  |
+  | `amulv.byrow`  | R3      | D[i,j] = A[i,j] × S[i]  | 向量按行广播乘法.  |
 ]
 
 执行语义为:
@@ -1228,13 +1220,11 @@ aopv.bycol aD, aA, vS
   columns: (1.2fr, 0.5fr, 2fr, 2fr),
   caption: [向量按列广播指令],
 )[
-  | Instruction    | Format  | Operation                   | Summary            |
-  | :------------: | :-----: | --------------------------- | ------------------ |
-  | `aaddv.bycol`  | R3      | D[i,j] = A[i,j] + S[j]      | 向量按列广播加法.  |
-  | `asubv.bycol`  | R3      | D[i,j] = A[i,j] - S[j]      | 向量按列广播减法.  |
-  | `amulv.bycol`  | R3      | D[i,j] = A[i,j] × S[j]      | 向量按列广播乘法.  |
-  | `aminv.bycol`  | R3      | D[i,j] = min(A[i,j], S[j])  | 向量按列广播取小.  |
-  | `amaxv.bycol`  | R3      | D[i,j] = max(A[i,j], S[j])  | 向量按列广播取大.  |
+  | Instruction    | Format  | Operation               | Summary            |
+  | :------------: | :-----: | ----------------------- | ------------------ |
+  | `aaddv.bycol`  | R3      | D[i,j] = A[i,j] + S[j]  | 向量按列广播加法.  |
+  | `asubv.bycol`  | R3      | D[i,j] = A[i,j] - S[j]  | 向量按列广播减法.  |
+  | `amulv.bycol`  | R3      | D[i,j] = A[i,j] × S[j]  | 向量按列广播乘法.  |
 ]
 
 执行语义为:
@@ -1261,7 +1251,7 @@ $ "a0"_(i,j) = "a1"_(i,j) "v0"_j $
 
 mask 在目的有效区域内改写数据值, 保留区域之外写入显式 fill 值; 有效区域之外的物理位置保持原值.
 
-mask 使用 R4 格式; `[16:12]` 为 fill, `FS` 选择其来源 (立即数 `fill5` 或 Scalar `xFill`); `[21:17]` 为 Scalar 边界 `xBound`, 按操作解释为 `xBounds`, `xLen` 或 `xDelta`:
+`E_MASK` 使用 R4 格式. `[25]` 必须为 0. `fill5[16:12]` 选择 `f32` 填充值. `[21:17]` 指定保存边界的 Scalar 寄存器, 按操作解释为 `xBounds`、`xLen` 或 `xDelta`.
 
 #rivet-encoding-figure(e-mask-schema, caption: [mask 格式 (E_MASK)])
 
@@ -1269,19 +1259,13 @@ mask 使用 R4 格式; `[16:12]` 为 fill, `FS` 选择其来源 (立即数 `fill
   columns: (1fr, 0.5fr, 2fr, 2fr),
   caption: [掩码指令],
 )[
-  | Instruction    | Format  | Operation                                          | Summary                                                   |
-  | :------------: | :-----: | -------------------------------------------------- | --------------------------------------------------------- |
-  | `amask.tail`   | R4      | D[i,j] = (i < nRows && j < nCols) ? S[i,j] : fill  | 保留行列坐标小于 `xBounds` 中 `nRows`, `nCols` 的源元素.  |
-  | `amask.tril`   | R4      | D[i,j] = (j - i <= xDelta) ? S[i,j] : fill         | 保留满足 $j-i <= "xDelta"$ 的源元素.                      |
-  | `amask.triu`   | R4      | D[i,j] = (j - i >= xDelta) ? S[i,j] : fill         | 保留满足 $j-i >= "xDelta"$ 的源元素.                      |
-  | `vmask.tail`   | R4      | D[j] = (j < xLen) ? S[j] : fill                    | 保留 lane 索引小于 xLen 的源元素.                         |
-  | `amaskx.tail`  | R4      | 同 `amask.tail`, `fill` 取自 `xFill`               | Acc 尾部掩码, 使用 Scalar 原始 32-bit 填充值.             |
-  | `amaskx.tril`  | R4      | 同 `amask.tril`, `fill` 取自 `xFill`               | Acc 下三角掩码, 使用 Scalar 原始 32-bit 填充值.           |
-  | `amaskx.triu`  | R4      | 同 `amask.triu`, `fill` 取自 `xFill`               | Acc 上三角掩码, 使用 Scalar 原始 32-bit 填充值.           |
-  | `vmaskx.tail`  | R4      | 同 `vmask.tail`, `fill` 取自 `xFill`               | Vec32 尾部掩码, 使用 Scalar 原始 32-bit 填充值.           |
+  | Instruction   | Format  | Operation                                          | Summary                                                   |
+  | :-----------: | :-----: | -------------------------------------------------- | --------------------------------------------------------- |
+  | `amask.tail`  | R4      | D[i,j] = (i < nRows && j < nCols) ? S[i,j] : fill  | 保留行列坐标小于 `xBounds` 中 `nRows`, `nCols` 的源元素.  |
+  | `amask.tril`  | R4      | D[i,j] = (j - i <= xDelta) ? S[i,j] : fill         | 保留满足 $j-i <= "xDelta"$ 的源元素.                      |
+  | `amask.triu`  | R4      | D[i,j] = (j - i >= xDelta) ? S[i,j] : fill         | 保留满足 $j-i >= "xDelta"$ 的源元素.                      |
+  | `vmask.tail`  | R4      | D[j] = (j < xLen) ? S[j] : fill                    | 保留 lane 索引小于 xLen 的源元素.                         |
 ]
-
-`mask` 以 `fill5` 选择 `f32` 填充值. `maskx` 直接取 `x[xFill]` 的低 32 bit 作为填充值的原始位模式.
 
 #manual-table(
   columns: (1fr, 2fr),
@@ -1305,21 +1289,16 @@ mask 使用 R4 格式; `[16:12]` 为 fill, `FS` 选择其来源 (立即数 `fill
 
 ```asm
 amask.tail  D, S, xBounds, fill
-amaskx.tail D, S, xBounds, xFill
-
 amask.tril  D, S, xDelta, fill
-amaskx.tril D, S, xDelta, xFill
 amask.triu  D, S, xDelta, fill
-amaskx.triu D, S, xDelta, xFill
 ```
 
-`amask.tail` 和 `amaskx.tail` 按寄存器内坐标判断边界. `xBounds` 的低 32 位给出保留的行数 `nRows`, 高 32 位给出保留的列数 `nCols`. 三角掩码将 `xDelta` 解释为有符号 Scalar 值.
+`amask.tail` 按寄存器内坐标判断边界. `xBounds` 的低 32 位给出保留的行数 `nRows`, 高 32 位给出保留的列数 `nCols`. 三角掩码将 `xDelta` 解释为有符号 Scalar 值.
 
 向量 mask:
 
 ```asm
 vmask.tail  D, S, xLen, fill
-vmaskx.tail D, S, xLen, xFill
 ```
 
 === 公共语义
@@ -1330,7 +1309,7 @@ vmaskx.tail D, S, xLen, xFill
 D[p] ← keep(p) ? S[p] : fill
 ```
 
-矩阵形式遍历 `rows(D) × cols(D)`, 向量形式遍历 `len(D)`. `xLen` 给出向量尾部掩码保留的 lane 数. 每种掩码的立即数形式与 Scalar 形式使用相同的 `keep` 条件.
+矩阵形式遍历 `rows(D) × cols(D)`, 向量形式遍历 `len(D)`. `xLen` 给出向量尾部掩码保留的 lane 数.
 
 #manual-table(
   columns: (1.4fr, 3fr),
@@ -1733,11 +1712,9 @@ $ "aD"[i,j] = op("f32")("tS"[i,j]) times "vScale"[i]. $
   | `adrain`        | R4      | @matrix-drain    |
   | `adrain.add`    | R4      | @matrix-drain    |
   | `adrain.f32`    | R4      | @matrix-drain    |
-  | `adrain.i32`    | R4      | @matrix-drain    |
   | `vdrain`        | R4      | @matrix-drain    |
   | `vdrain.add`    | R4      | @matrix-drain    |
   | `vdrain.f32`    | R4      | @matrix-drain    |
-  | `vdrain.i32`    | R4      | @matrix-drain    |
 ]
 
 == 逐元素运算、广播与掩码
@@ -1803,8 +1780,6 @@ $ "aD"[i,j] = op("f32")("tS"[i,j]) times "vScale"[i]. $
   | `aaddv.byrow`  | R3      | @elementwise-bcast  |
   | `asubv.byrow`  | R3      | @elementwise-bcast  |
   | `amulv.byrow`  | R3      | @elementwise-bcast  |
-  | `aminv.byrow`  | R3      | @elementwise-bcast  |
-  | `amaxv.byrow`  | R3      | @elementwise-bcast  |
 ]
 
 #instruction-index(caption: [向量按列广播指令清单])[
@@ -1813,21 +1788,15 @@ $ "aD"[i,j] = op("f32")("tS"[i,j]) times "vScale"[i]. $
   | `aaddv.bycol`  | R3      | @elementwise-bcast  |
   | `asubv.bycol`  | R3      | @elementwise-bcast  |
   | `amulv.bycol`  | R3      | @elementwise-bcast  |
-  | `aminv.bycol`  | R3      | @elementwise-bcast  |
-  | `amaxv.bycol`  | R3      | @elementwise-bcast  |
 ]
 
 #instruction-index(caption: [掩码指令清单])[
-  | Instruction    | Format  | Section            |
-  | :------------: | :-----: | :----------------- |
-  | `amask.tail`   | R4      | @elementwise-mask  |
-  | `amask.tril`   | R4      | @elementwise-mask  |
-  | `amask.triu`   | R4      | @elementwise-mask  |
-  | `vmask.tail`   | R4      | @elementwise-mask  |
-  | `amaskx.tail`  | R4      | @elementwise-mask  |
-  | `amaskx.tril`  | R4      | @elementwise-mask  |
-  | `amaskx.triu`  | R4      | @elementwise-mask  |
-  | `vmaskx.tail`  | R4      | @elementwise-mask  |
+  | Instruction   | Format  | Section            |
+  | :-----------: | :-----: | :----------------- |
+  | `amask.tail`  | R4      | @elementwise-mask  |
+  | `amask.tril`  | R4      | @elementwise-mask  |
+  | `amask.triu`  | R4      | @elementwise-mask  |
+  | `vmask.tail`  | R4      | @elementwise-mask  |
 ]
 
 == 规约

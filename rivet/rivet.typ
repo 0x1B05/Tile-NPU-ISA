@@ -30,7 +30,7 @@
 #let m-blk-schema = load-schema(chapters, "m-blk")
 #let m-gather-schema = load-schema(chapters, "m-gather")
 
-#let fill-imm-schema = load-schema(chapters, "fill-imm-instr")
+#let fill-instr-schema = load-schema(chapters, "fill-instr")
 #let reg-move-schema = load-schema(chapters, "reg-move")
 #let row-lane-move-schema = load-schema(chapters, "row-lane-move", deps: ("index-imm", "index-x"))
 #let mma-schema = load-schema(chapters, "mma")
@@ -44,7 +44,7 @@
 #let e-bcast-schema = load-schema(chapters, "e-bcast")
 #let e-unary-schema = load-schema(chapters, "e-unary")
 #let e-r4-schema = load-schema(chapters, "e-r4")
-#let e-mask-schema = load-schema(chapters, "e-mask", deps: ("fill-imm", "fill-x"))
+#let e-mask-schema = load-schema(chapters, "e-mask")
 
 #let rivet-font = ("Tex Gyre Termes", "Noto Serif CJK SC")
 
