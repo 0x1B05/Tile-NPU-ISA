@@ -1396,169 +1396,164 @@ for 0 <= j < len(vVal):
 
 = 指令集清单 <instructions>
 
-本章汇总全部 95 条 NPU 指令的格式、二进制操作码与定义章节。标量指令见 RV64IM 规范。
-
-== 清单说明
-
-- 逐元素与向量广播助记符使用省略 `.f32` 的形式。
-- `Encoding` 列按高位到低位给出各指令的固定操作码位段：
-  - R / M / Z 格式：`major4[31:28] sel3[27:25] funct3[24:22] q[1:0]`；
-  - I 格式：`major4[31:28] sel2[27:26] funct3[25:23] q[1:0]`。
-- 变体位简记：`i` 表示 `IS`（`0` 立即数 / `1` 标量索引）；`dd` 表示 `dom2`（`00` Tile / `01` Acc / `11` Vec32）。
+本章汇总全部 95 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RV64IM 规范。
 
 == 标量、同步与配置
 
-#instruction-index(caption: [同步与配置指令清单])[
-  | Instruction   | Format  | Encoding           | Section       |
-  | :-----------: | :-----: | :----------------: | :------------ |
-  | `fence.mem`   | Z       | `0111 000 000 10`  | @scalar-sync  |
-  | `fence.sa`    | Z       | `0111 000 001 10`  | @scalar-sync  |
-  | `fence.all`   | Z       | `0111 000 010 10`  | @scalar-sync  |
-  | `kernel.end`  | Z       | `0111 000 011 10`  | @scalar-sync  |
-  | `mc.seti`     | I       | `0100 00 000 10`   | @cfg-seti     |
-  | `vc.seti`     | I       | `0100 01 000 10`   | @cfg-seti     |
-  | `md.seti`     | I       | `0100 10 000 10`   | @cfg-seti     |
-  | `md.seti.t`   | I       | `0100 10 001 10`   | @cfg-seti     |
-  | `mc.setx`     | R       | `0101 000 000 10`  | @cfg-reg      |
-  | `vc.setx`     | R       | `0101 010 000 10`  | @cfg-reg      |
-  | `md.setx`     | R       | `0101 100 000 10`  | @cfg-reg      |
-  | `md.setx.t`   | R       | `0101 101 000 10`  | @cfg-reg      |
-  | `bind.cfg`    | R       | `0110 dd0 000 10`  | @cfg-bind     |
-  | `bind.mem`    | R       | `0110 dd1 000 10`  | @cfg-bind     |
+#instruction-index(
+  columns: (1fr, 0.5fr, 2.2fr, 0.8fr),
+  caption: [同步与配置指令清单],
+)[
+  | Instruction   | Format  | Encoding                                   | Section       |
+  | :-----------: | :-----: | :----------------------------------------- | :------------ |
+  | `fence.mem`   | Z       | `0111 000 000 00000 00000 00000 00000 10`  | @scalar-sync  |
+  | `fence.sa`    | Z       | `0111 000 001 00000 00000 00000 00000 10`  | @scalar-sync  |
+  | `fence.all`   | Z       | `0111 000 010 00000 00000 00000 00000 10`  | @scalar-sync  |
+  | `kernel.end`  | Z       | `0111 000 011 00000 00000 00000 00000 10`  | @scalar-sync  |
+  | `mc.seti`     | I       | #operand-bits("0100 00 000 0000 ?????? ?????? ????? 10", "cols", "rows", "mcK")  | @cfg-seti     |
+  | `vc.seti`     | I       | #operand-bits("0100 01 000 0000000000 ?????? ????? 10", "len", "vcK")   | @cfg-seti     |
+  | `md.seti`     | I       | #operand-bits("0100 10 000 ???????????????? ????? 10", "stride", "mdK")    | @cfg-seti     |
+  | `md.seti.t`   | I       | #operand-bits("0100 10 001 ???????????????? ????? 10", "stride", "mdK")    | @cfg-seti     |
+  | `mc.setx`     | R       | #operand-bits("0101 000 000 00000 ????? ????? ????? 10", "xCols", "xRows", "mcK")  | @cfg-reg      |
+  | `vc.setx`     | R       | #operand-bits("0101 010 000 00000 00000 ????? ????? 10", "xLen", "vcK")  | @cfg-reg      |
+  | `md.setx`     | R       | #operand-bits("0101 100 000 00000 00000 ????? ????? 10", "xStride", "mdK")  | @cfg-reg      |
+  | `md.setx.t`   | R       | #operand-bits("0101 101 000 00000 00000 ????? ????? 10", "xStride", "mdK")  | @cfg-reg      |
+  | `bind.cfg`    | R       | #operand-bits("0110 ??0 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")  | @cfg-bind     |
+  | `bind.mem`    | R       | #operand-bits("0110 ??1 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")  | @cfg-bind     |
 ]
 
 == 地址与访存
 
 #instruction-index(caption: [地址与访存指令清单])[
-  | Instruction     | Format  | Encoding           | Section      |
-  | :-------------: | :-----: | :----------------: | :----------- |
-  | `tload`         | M       | `0000 000 000 01`  | @mem-block   |
-  | `tstore`        | M       | `0000 000 001 01`  | @mem-block   |
-  | `aload`         | M       | `0000 010 000 01`  | @mem-block   |
-  | `astore`        | M       | `0000 010 001 01`  | @mem-block   |
-  | `vload`         | M       | `0000 110 000 01`  | @mem-block   |
-  | `vstore`        | M       | `0000 110 001 01`  | @mem-block   |
-  | `tload.gather`  | R       | `0000 000 010 01`  | @mem-gather  |
-  | `vload.gather`  | R       | `0000 110 010 01`  | @mem-gather  |
+  | Instruction     | Format  | Encoding                                   | Section      |
+  | :-------------: | :-----: | :----------------------------------------- | :----------- |
+  | `tload`         | M       | #operand-bits("0000 000 000 ?????????? ????? ????? 01", "uimm10", "xBase", "tD")   | @mem-block   |
+  | `tstore`        | M       | #operand-bits("0000 000 001 ?????????? ????? ????? 01", "uimm10", "xBase", "tS")   | @mem-block   |
+  | `aload`         | M       | #operand-bits("0000 010 000 ?????????? ????? ????? 01", "uimm10", "xBase", "aD")   | @mem-block   |
+  | `astore`        | M       | #operand-bits("0000 010 001 ?????????? ????? ????? 01", "uimm10", "xBase", "aS")   | @mem-block   |
+  | `vload`         | M       | #operand-bits("0000 110 000 ?????????? ????? ????? 01", "uimm10", "xBase", "vD")   | @mem-block   |
+  | `vstore`        | M       | #operand-bits("0000 110 001 ?????????? ????? ????? 01", "uimm10", "xBase", "vS")   | @mem-block   |
+  | `tload.gather`  | R       | #operand-bits("0000 000 010 00000 ????? ????? ????? 01", "vIdx", "xBase", "tD")  | @mem-gather  |
+  | `vload.gather`  | R       | #operand-bits("0000 110 010 00000 ????? ????? ????? 01", "vIdx", "xBase", "vD")  | @mem-gather  |
 ]
 
 == 填充与搬运
 
 #instruction-index(caption: [填充与搬运指令清单])[
-  | Instruction     | Format  | Encoding           | Section        |
-  | :-------------: | :-----: | :----------------: | :------------- |
-  | `afill`         | I       | `0001 01 000 01`   | @fill-instr    |
-  | `afillx`        | R       | `0010 010 000 01`  | @fill-instr    |
-  | `acopy`         | R       | `0010 010 001 01`  | @copy-instr    |
-  | `vfill`         | I       | `0001 11 000 01`   | @fill-instr    |
-  | `vfillx`        | R       | `0010 110 000 01`  | @fill-instr    |
-  | `vcopy`         | R       | `0010 110 001 01`  | @copy-instr    |
-  | `ainsert.row`   | R       | `0011 00i 000 01`  | @row-move-acc  |
-  | `aextract.row`  | R       | `0011 00i 001 01`  | @row-move-acc  |
-  | `vinsert`       | R       | `0011 00i 010 01`  | @lane-move     |
-  | `vbroadcast`    | R       | `0011 00i 011 01`  | @lane-move     |
+  | Instruction     | Format  | Encoding                                   | Section        |
+  | :-------------: | :-----: | :----------------------------------------- | :------------- |
+  | `afill`         | I       | #operand-bits("0001 01 000 ???????????????? ????? 01", "imm16", "aD")    | @fill-instr    |
+  | `vfill`         | I       | #operand-bits("0001 11 000 ???????????????? ????? 01", "imm16", "vD")    | @fill-instr    |
+  | `afillx`        | R       | #operand-bits("0010 010 000 00000 00000 ????? ????? 01", "xS", "aD")  | @fill-instr    |
+  | `vfillx`        | R       | #operand-bits("0010 110 000 00000 00000 ????? ????? 01", "xS", "vD")  | @fill-instr    |
+  | `acopy`         | R       | #operand-bits("0010 010 001 00000 00000 ????? ????? 01", "aS", "aD")  | @copy-instr    |
+  | `vcopy`         | R       | #operand-bits("0010 110 001 00000 00000 ????? ????? 01", "vS", "vD")  | @copy-instr    |
+  | `ainsert.row`   | R       | #operand-bits("0011 00? 000 00000 ????? ????? ????? 01", "IS", "rd", "vS", "aD")  | @row-move-acc  |
+  | `aextract.row`  | R       | #operand-bits("0011 00? 001 00000 ????? ????? ????? 01", "IS", "rs", "aS", "vD")  | @row-move-acc  |
+  | `vinsert`       | R       | #operand-bits("0011 00? 010 00000 ????? ????? ????? 01", "IS", "lane", "xS", "vD")  | @lane-move     |
+  | `vbroadcast`    | R       | #operand-bits("0011 00? 011 00000 ????? ????? ????? 01", "IS", "lane", "vS", "vD")  | @lane-move     |
 ]
 
 == 矩阵乘、流出与量化
 
 #instruction-index(caption: [矩阵乘、流出与量化指令清单])[
-  | Instruction          | Format  | Encoding           | Section              |
-  | :------------------: | :-----: | :----------------: | :------------------- |
-  | `mma.nt.zero`        | R       | `0000 000 000 10`  | @matrix-mma          |
-  | `mma.nt.acc`         | R       | `0000 000 001 10`  | @matrix-mma          |
-  | `vmma.nt.zero`       | R       | `0000 000 010 10`  | @matrix-vmma-nt      |
-  | `vmma.nt.acc`        | R       | `0000 000 011 10`  | @matrix-vmma-nt      |
-  | `adrain`             | R       | `0001 000 000 10`  | @matrix-drain        |
-  | `adrain.add`         | R       | `0001 000 001 10`  | @matrix-drain        |
-  | `adrain.f32`         | R       | `0001 000 010 10`  | @matrix-drain        |
-  | `vdrain`             | R       | `0001 100 000 10`  | @matrix-drain        |
-  | `vdrain.add`         | R       | `0001 100 001 10`  | @matrix-drain        |
-  | `vdrain.f32`         | R       | `0001 100 010 10`  | @matrix-drain        |
-  | `aquant.rows.q8s32`  | R       | `0010 000 000 10`  | @quantization-quant  |
-  | `tdequant.rows.f32`  | R       | `0010 000 001 10`  | @quantization-quant  |
+  | Instruction          | Format  | Encoding                                   | Section              |
+  | :------------------: | :-----: | :----------------------------------------- | :------------------- |
+  | `mma.nt.zero`        | R       | #operand-bits("0000 000 000 00000 ????? ????? ????? 10", "tB", "tA", "cD")  | @matrix-mma          |
+  | `mma.nt.acc`         | R       | #operand-bits("0000 000 001 00000 ????? ????? ????? 10", "tB", "tA", "cD")  | @matrix-mma          |
+  | `vmma.nt.zero`       | R       | #operand-bits("0000 000 010 ????? ????? ????? ????? 10", "row", "tB", "tA", "cD")  | @matrix-vmma-nt      |
+  | `vmma.nt.acc`        | R       | #operand-bits("0000 000 011 ????? ????? ????? ????? 10", "row", "tB", "tA", "cD")  | @matrix-vmma-nt      |
+  | `adrain`             | R       | #operand-bits("0001 000 000 ???00 ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain        |
+  | `adrain.add`         | R       | #operand-bits("0001 000 001 ???00 ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain        |
+  | `adrain.f32`         | R       | #operand-bits("0001 000 010 ???00 00000 00000 ????? 10", "cS", "aD")  | @matrix-drain        |
+  | `vdrain`             | R       | #operand-bits("0001 100 000 ???00 ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain        |
+  | `vdrain.add`         | R       | #operand-bits("0001 100 001 ???00 ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain        |
+  | `vdrain.f32`         | R       | #operand-bits("0001 100 010 ???00 00000 00000 ????? 10", "cS", "vD")  | @matrix-drain        |
+  | `aquant.rows.q8s32`  | R       | #operand-bits("0010 000 000 00000 ????? ????? ????? 10", "vScale", "aS", "tD")  | @quantization-quant  |
+  | `tdequant.rows.f32`  | R       | #operand-bits("0010 000 001 00000 ????? ????? ????? 10", "vScale", "tS", "aD")  | @quantization-quant  |
 ]
 
 == 逐元素运算、广播与掩码
 
 #instruction-index(caption: [Acc 二元逐元素指令清单])[
-  | Instruction  | Format  | Encoding           | Section           |
-  | :----------: | :-----: | :----------------: | :---------------- |
-  | `aadd`       | R       | `0000 010 000 00`  | @elementwise-ops  |
-  | `aaddx`      | R       | `0000 011 000 00`  | @elementwise-ops  |
-  | `asub`       | R       | `0000 010 001 00`  | @elementwise-ops  |
-  | `asubx`      | R       | `0000 011 001 00`  | @elementwise-ops  |
-  | `amul`       | R       | `0000 010 010 00`  | @elementwise-ops  |
-  | `amulx`      | R       | `0000 011 010 00`  | @elementwise-ops  |
-  | `amin`       | R       | `0000 010 011 00`  | @elementwise-ops  |
-  | `aminx`      | R       | `0000 011 011 00`  | @elementwise-ops  |
-  | `amax`       | R       | `0000 010 100 00`  | @elementwise-ops  |
-  | `amaxx`      | R       | `0000 011 100 00`  | @elementwise-ops  |
+  | Instruction  | Format  | Encoding                                  | Section           |
+  | :----------: | :-----: | :----------------------------------------- | :---------------- |
+  | `aadd`       | R       | #operand-bits("0000 010 000 00000 ????? ????? ????? 00", "aB", "aA", "aD")  | @elementwise-ops  |
+  | `aaddx`      | R       | #operand-bits("0000 011 000 00000 ????? ????? ????? 00", "xS", "aA", "aD")  | @elementwise-ops  |
+  | `asub`       | R       | #operand-bits("0000 010 001 00000 ????? ????? ????? 00", "aB", "aA", "aD")  | @elementwise-ops  |
+  | `asubx`      | R       | #operand-bits("0000 011 001 00000 ????? ????? ????? 00", "xS", "aA", "aD")  | @elementwise-ops  |
+  | `amul`       | R       | #operand-bits("0000 010 010 00000 ????? ????? ????? 00", "aB", "aA", "aD")  | @elementwise-ops  |
+  | `amulx`      | R       | #operand-bits("0000 011 010 00000 ????? ????? ????? 00", "xS", "aA", "aD")  | @elementwise-ops  |
+  | `amin`       | R       | #operand-bits("0000 010 011 00000 ????? ????? ????? 00", "aB", "aA", "aD")  | @elementwise-ops  |
+  | `aminx`      | R       | #operand-bits("0000 011 011 00000 ????? ????? ????? 00", "xS", "aA", "aD")  | @elementwise-ops  |
+  | `amax`       | R       | #operand-bits("0000 010 100 00000 ????? ????? ????? 00", "aB", "aA", "aD")  | @elementwise-ops  |
+  | `amaxx`      | R       | #operand-bits("0000 011 100 00000 ????? ????? ????? 00", "xS", "aA", "aD")  | @elementwise-ops  |
 ]
 
 #instruction-index(caption: [Vec32 二元逐元素指令清单])[
-  | Instruction  | Format  | Encoding           | Section           |
-  | :----------: | :-----: | :----------------: | :---------------- |
-  | `vadd`       | R       | `0000 110 000 00`  | @elementwise-ops  |
-  | `vaddx`      | R       | `0000 111 000 00`  | @elementwise-ops  |
-  | `vsub`       | R       | `0000 110 001 00`  | @elementwise-ops  |
-  | `vsubx`      | R       | `0000 111 001 00`  | @elementwise-ops  |
-  | `vmul`       | R       | `0000 110 010 00`  | @elementwise-ops  |
-  | `vmulx`      | R       | `0000 111 010 00`  | @elementwise-ops  |
-  | `vmin`       | R       | `0000 110 011 00`  | @elementwise-ops  |
-  | `vminx`      | R       | `0000 111 011 00`  | @elementwise-ops  |
-  | `vmax`       | R       | `0000 110 100 00`  | @elementwise-ops  |
-  | `vmaxx`      | R       | `0000 111 100 00`  | @elementwise-ops  |
+  | Instruction  | Format  | Encoding                                   | Section           |
+  | :----------: | :-----: | :----------------------------------------- | :---------------- |
+  | `vadd`       | R       | #operand-bits("0000 110 000 00000 ????? ????? ????? 00", "vB", "vA", "vD")  | @elementwise-ops  |
+  | `vaddx`      | R       | #operand-bits("0000 111 000 00000 ????? ????? ????? 00", "xS", "vA", "vD")  | @elementwise-ops  |
+  | `vsub`       | R       | #operand-bits("0000 110 001 00000 ????? ????? ????? 00", "vB", "vA", "vD")  | @elementwise-ops  |
+  | `vsubx`      | R       | #operand-bits("0000 111 001 00000 ????? ????? ????? 00", "xS", "vA", "vD")  | @elementwise-ops  |
+  | `vmul`       | R       | #operand-bits("0000 110 010 00000 ????? ????? ????? 00", "vB", "vA", "vD")  | @elementwise-ops  |
+  | `vmulx`      | R       | #operand-bits("0000 111 010 00000 ????? ????? ????? 00", "xS", "vA", "vD")  | @elementwise-ops  |
+  | `vmin`       | R       | #operand-bits("0000 110 011 00000 ????? ????? ????? 00", "vB", "vA", "vD")  | @elementwise-ops  |
+  | `vminx`      | R       | #operand-bits("0000 111 011 00000 ????? ????? ????? 00", "xS", "vA", "vD")  | @elementwise-ops  |
+  | `vmax`       | R       | #operand-bits("0000 110 100 00000 ????? ????? ????? 00", "vB", "vA", "vD")  | @elementwise-ops  |
+  | `vmaxx`      | R       | #operand-bits("0000 111 100 00000 ????? ????? ????? 00", "xS", "vA", "vD")  | @elementwise-ops  |
 ]
 
 #instruction-index(caption: [向量广播指令清单])[
-  | Instruction    | Format  | Encoding           | Section             |
-  | :------------: | :-----: | :----------------: | :------------------ |
-  | `aaddv.byrow`  | R       | `0001 000 000 00`  | @elementwise-bcast  |
-  | `asubv.byrow`  | R       | `0001 000 001 00`  | @elementwise-bcast  |
-  | `amulv.byrow`  | R       | `0001 000 010 00`  | @elementwise-bcast  |
-  | `aaddv.bycol`  | R       | `0001 001 000 00`  | @elementwise-bcast  |
-  | `asubv.bycol`  | R       | `0001 001 001 00`  | @elementwise-bcast  |
-  | `amulv.bycol`  | R       | `0001 001 010 00`  | @elementwise-bcast  |
+  | Instruction    | Format  | Encoding                                   | Section             |
+  | :------------: | :-----: | :----------------------------------------- | :------------------ |
+  | `aaddv.byrow`  | R       | #operand-bits("0001 000 000 00000 ????? ????? ????? 00", "vS", "aA", "aD")  | @elementwise-bcast  |
+  | `asubv.byrow`  | R       | #operand-bits("0001 000 001 00000 ????? ????? ????? 00", "vS", "aA", "aD")  | @elementwise-bcast  |
+  | `amulv.byrow`  | R       | #operand-bits("0001 000 010 00000 ????? ????? ????? 00", "vS", "aA", "aD")  | @elementwise-bcast  |
+  | `aaddv.bycol`  | R       | #operand-bits("0001 001 000 00000 ????? ????? ????? 00", "vS", "aA", "aD")  | @elementwise-bcast  |
+  | `asubv.bycol`  | R       | #operand-bits("0001 001 001 00000 ????? ????? ????? 00", "vS", "aA", "aD")  | @elementwise-bcast  |
+  | `amulv.bycol`  | R       | #operand-bits("0001 001 010 00000 ????? ????? ????? 00", "vS", "aA", "aD")  | @elementwise-bcast  |
 ]
 
 #instruction-index(caption: [一元与近似特殊函数指令清单])[
-  | Instruction      | Format  | Encoding           | Section              |
-  | :--------------: | :-----: | :----------------: | :------------------- |
-  | `aabs`           | R       | `0010 010 000 00`  | @elementwise-approx  |
-  | `aneg`           | R       | `0010 010 001 00`  | @elementwise-approx  |
-  | `aexp2.approx`   | R       | `0010 010 010 00`  | @elementwise-approx  |
-  | `arcp.approx`    | R       | `0010 010 011 00`  | @elementwise-approx  |
-  | `arsqrt.approx`  | R       | `0010 010 100 00`  | @elementwise-approx  |
-  | `vabs`           | R       | `0010 110 000 00`  | @elementwise-approx  |
-  | `vneg`           | R       | `0010 110 001 00`  | @elementwise-approx  |
-  | `vexp2.approx`   | R       | `0010 110 010 00`  | @elementwise-approx  |
-  | `vrcp.approx`    | R       | `0010 110 011 00`  | @elementwise-approx  |
-  | `vrsqrt.approx`  | R       | `0010 110 100 00`  | @elementwise-approx  |
+  | Instruction      | Format  | Encoding                                   | Section              |
+  | :--------------: | :-----: | :----------------------------------------- | :------------------- |
+  | `aabs`           | R       | #operand-bits("0010 010 000 00000 00000 ????? ????? 00", "aS", "aD")  | @elementwise-approx  |
+  | `aneg`           | R       | #operand-bits("0010 010 001 00000 00000 ????? ????? 00", "aS", "aD")  | @elementwise-approx  |
+  | `aexp2.approx`   | R       | #operand-bits("0010 010 010 00000 00000 ????? ????? 00", "aS", "aD")  | @elementwise-approx  |
+  | `arcp.approx`    | R       | #operand-bits("0010 010 011 00000 00000 ????? ????? 00", "aS", "aD")  | @elementwise-approx  |
+  | `arsqrt.approx`  | R       | #operand-bits("0010 010 100 00000 00000 ????? ????? 00", "aS", "aD")  | @elementwise-approx  |
+  | `vabs`           | R       | #operand-bits("0010 110 000 00000 00000 ????? ????? 00", "vS", "vD")  | @elementwise-approx  |
+  | `vneg`           | R       | #operand-bits("0010 110 001 00000 00000 ????? ????? 00", "vS", "vD")  | @elementwise-approx  |
+  | `vexp2.approx`   | R       | #operand-bits("0010 110 010 00000 00000 ????? ????? 00", "vS", "vD")  | @elementwise-approx  |
+  | `vrcp.approx`    | R       | #operand-bits("0010 110 011 00000 00000 ????? ????? 00", "vS", "vD")  | @elementwise-approx  |
+  | `vrsqrt.approx`  | R       | #operand-bits("0010 110 100 00000 00000 ????? ????? 00", "vS", "vD")  | @elementwise-approx  |
 ]
 
 #instruction-index(caption: [融合乘加与掩码指令清单])[
-  | Instruction   | Format  | Encoding           | Section            |
-  | :-----------: | :-----: | :----------------: | :----------------- |
-  | `afmadd`      | R       | `0011 010 000 00`  | @elementwise-fma   |
-  | `vfmadd`      | R       | `0011 110 000 00`  | @elementwise-fma   |
-  | `amask.tail`  | R       | `0100 010 000 00`  | @elementwise-mask  |
-  | `amask.tril`  | R       | `0100 010 001 00`  | @elementwise-mask  |
-  | `amask.triu`  | R       | `0100 010 010 00`  | @elementwise-mask  |
-  | `vmask.tail`  | R       | `0100 110 000 00`  | @elementwise-mask  |
+  | Instruction   | Format  | Encoding                                   | Section            |
+  | :-----------: | :-----: | :----------------------------------------- | :----------------- |
+  | `afmadd`      | R       | #operand-bits("0011 010 000 ????? ????? ????? ????? 00", "aC", "aB", "aA", "aD")  | @elementwise-fma   |
+  | `vfmadd`      | R       | #operand-bits("0011 110 000 ????? ????? ????? ????? 00", "vC", "vB", "vA", "vD")  | @elementwise-fma   |
+  | `amask.tail`  | R       | #operand-bits("0100 010 000 ????? ????? ????? ????? 00", "xBounds", "fill", "aS", "aD")  | @elementwise-mask  |
+  | `amask.tril`  | R       | #operand-bits("0100 010 001 ????? ????? ????? ????? 00", "xDelta", "fill", "aS", "aD")  | @elementwise-mask  |
+  | `amask.triu`  | R       | #operand-bits("0100 010 010 ????? ????? ????? ????? 00", "xDelta", "fill", "aS", "aD")  | @elementwise-mask  |
+  | `vmask.tail`  | R       | #operand-bits("0100 110 000 ????? ????? ????? ????? 00", "xLen", "fill", "vS", "vD")  | @elementwise-mask  |
 ]
 
 == 规约
 
 #instruction-index(caption: [规约指令清单])[
-  | Instruction            | Format  | Encoding           | Section          |
-  | :--------------------: | :-----: | :----------------: | :--------------- |
-  | `areduce.rows.sum`     | R       | `0101 010 000 00`  | @reduce-areduce  |
-  | `areduce.rows.max`     | R       | `0101 010 001 00`  | @reduce-areduce  |
-  | `areduce.rows.sumsq`   | R       | `0101 010 010 00`  | @reduce-areduce  |
-  | `areduce.rows.argmax`  | R       | `0101 010 011 00`  | @reduce-argmax   |
-  | `areduce.rows.absmax`  | R       | `0101 010 100 00`  | @reduce-areduce  |
-  | `vreduce.sum`          | R       | `0101 110 000 00`  | @reduce-vreduce  |
-  | `vreduce.max`          | R       | `0101 110 001 00`  | @reduce-vreduce  |
-  | `vreduce.sumsq`        | R       | `0101 110 010 00`  | @reduce-vreduce  |
-  | `vreduce.argmax`       | R       | `0101 110 011 00`  | @reduce-argmax   |
+  | Instruction            | Format  | Encoding                                   | Section          |
+  | :--------------------: | :-----: | :----------------------------------------- | :--------------- |
+  | `areduce.rows.sum`     | R       | #operand-bits("0101 010 000 00000 00000 ????? ????? 00", "aS", "vD")  | @reduce-areduce  |
+  | `areduce.rows.max`     | R       | #operand-bits("0101 010 001 00000 00000 ????? ????? 00", "aS", "vD")  | @reduce-areduce  |
+  | `areduce.rows.sumsq`   | R       | #operand-bits("0101 010 010 00000 00000 ????? ????? 00", "aS", "vD")  | @reduce-areduce  |
+  | `areduce.rows.argmax`  | R       | #operand-bits("0101 010 011 00000 ????? ????? ????? 00", "vVal", "aS", "vIdx")  | @reduce-argmax   |
+  | `areduce.rows.absmax`  | R       | #operand-bits("0101 010 100 00000 00000 ????? ????? 00", "aS", "vD")  | @reduce-areduce  |
+  | `vreduce.sum`          | R       | #operand-bits("0101 110 000 00000 00000 ????? ????? 00", "vS", "vD")  | @reduce-vreduce  |
+  | `vreduce.max`          | R       | #operand-bits("0101 110 001 00000 00000 ????? ????? 00", "vS", "vD")  | @reduce-vreduce  |
+  | `vreduce.sumsq`        | R       | #operand-bits("0101 110 010 00000 00000 ????? ????? 00", "vS", "vD")  | @reduce-vreduce  |
+  | `vreduce.argmax`       | R       | #operand-bits("0101 110 011 00000 ????? ????? ????? 00", "vVal", "vS", "vIdx")  | @reduce-argmax   |
 ]

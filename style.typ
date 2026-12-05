@@ -93,7 +93,26 @@
 
 // Markdown columns: Instruction | Format | Encoding | Section.
 #let instruction-index = manual-table.with(
-  columns: (1.75fr, 0.42fr, 1.55fr, 1.48fr),
+  columns: (1fr, 0.5fr, 2fr, 1fr),
   inset: 3.5pt,
   stroke: 0.35pt + luma(195),
 )
+
+// Label each run of operand bits, including partial fields such as ???00.
+#let operand-bits(pattern, ..operands) = {
+  let labels = operands.pos()
+  let parts = pattern.matches(regex("\\?+|[^?]+"))
+  let index = 0
+  let line = for part in parts {
+    let bits = part.text
+    if bits.starts-with("?") {
+      let label = labels.at(index)
+      $limits(#raw(bits))_(#label)$
+      index += 1
+    } else {
+      raw(bits)
+    }
+  }
+  assert.eq(index, labels.len())
+  box(inset: (bottom: 6pt), line)
+}
