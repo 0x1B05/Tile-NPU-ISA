@@ -103,11 +103,7 @@ Operation 列使用的函数记号：
   | Scalar      | `x0..x31`  | $64$ bit $= 8$ B                                   | 无                        | 访存基址、循环、索引、标量 scale 与控制值   |
 ]
 
-五类寄存器对应五个数据域。标量域由 RV64IM 指令操作（见 @scalar-sync），其余数据域由本手册定义的 NPU 指令操作。
-
-Tile、Vec32 和 Scalar 各有 32 个寄存器，Acc 有 16 个，MatAcc 定义 `c0..c3` 共 4 个。Tile、Acc 和 MatAcc 最大尺寸为 $32 times 32$，Vec32 为 32 lane；有效尺寸 `rows`、`cols`、`len` 的合法范围为 $[1, 32]$。
-
-`MatAcc`（`c0..c3`）仅由 `mma` / `vmma` 写入、由 `adrain` / `vdrain` 读出。每个 `cK` 维护状态 `(valid, rows, cols)`：复位及 kernel 启动时 `valid = 0`；执行 `mma.nt.zero` 或 `vmma.nt.zero` 时置 `valid = 1` 并按输入形状锁存 `rows` 和 `cols`。
+五类寄存器对应五个数据域，Tile、Vec32 和 Scalar 各有 32 个寄存器，Acc 有 16 个，MatAcc 有 4 个。Tile、Acc 和 MatAcc 最大尺寸为 $32 times 32$，Vec32 为 32 lane。标量域由 RV64IM 指令操作（见 @scalar-sync），其余数据域由本手册定义的 NPU 指令操作。
 
 ==== 共享配置寄存器与绑定表
 
@@ -121,7 +117,7 @@ Tile、Vec32 和 Scalar 各有 32 个寄存器，Acc 有 16 个，MatAcc 定义 
   | :-------------------: | :---------: | :---------------: | ---------------------------------- | ----------------------------------------------------------------------------------- |
   | `MC`：2D 矩阵形状     | `mc0..mc7`  | Tile、Acc         | `rows`（6b）、`cols`（6b）         | `rows = 32, cols = 32`                                                              |
   | `VC`：1D 向量长度     | `vc0..vc7`  | Vec32             | `len`（6b）                        | `len = 32`                                                                          |
-  | `MD`：访存视图描述符  | `md0..md7`  | Tile、Acc、Vec32  | `stride_bytes`（u32）、`tf`（1b）  | Tile：`32 B, tf=0` #linebreak() Acc：`128 B, tf=0` #linebreak() Vec32：`4 B, tf=0`  |
+  | `MD`：访存描述符      | `md0..md7`  | Tile、Acc、Vec32  | `stride_bytes`（u32）、`tf`（1b）  | Tile：`32 B, tf=0` #linebreak() Acc：`128 B, tf=0` #linebreak() Vec32：`4 B, tf=0`  |
 ]
 
 - *绑定机制*：每个 `Tile` / `Acc` 寄存器保存绑定槽号 `(mc_id, md_id)`（各 3 bit），每个 `Vec32` 寄存器保存 `(vc_id, md_id)`（各 3 bit）。指令执行时先读取绑定槽号，再从对应配置组取得有效形状和访存视图。
@@ -148,7 +144,7 @@ $
 
 - `i8`：8-bit 有符号二进制补码整数（$[-128, 127]$），用于 `Tile` 矩阵输入及 `q8s32` 量化值。
 - `i32`：32-bit 有符号二进制补码整数，用于 `MatAcc` 内部累加；超出 32-bit 时按低 32 位回绕（`wrap32`）。
-- `u32`：32-bit 无符号整数，用于 `argmax` 输出索引、`gather` 输入索引及 `amask.tail` 打包边界。
+- `u32`：32-bit 无符号整数，用于 `argmax` 输出索引、`gather` 输入索引及 `amask.tail` 打包。
 - `f32`：IEEE 754 binary32 单精度浮点数，用于 `Acc` / `Vec32` 全部算术、流出、规约与量化运算。
 
 浮点运算遵循以下统一规则：
@@ -162,8 +158,6 @@ $
 一个 Tile NPU 硬件线程（hart）由 RV64IM 标量前端和 NPU 数据通路组成，共享同一套架构状态：五个数据域的数据寄存器、共享配置寄存器 `MC`/`VC`/`MD`、绑定表及程序计数器 `pc`。本手册只定义单 hart 模型。
 
 标量前端负责取指、分支和标量计算；NPU 指令访问数据寄存器、配置和内存。指令定长 32-bit，按 `pc` 从内存取指；`q[1:0] = 11` 按 RISC-V 规范执行，其余按本手册执行。
-
-除非另有说明，指令的架构效果按程序序对后续指令可见。实现可以并行或重排执行，但须保持架构效果等价。标量与 NPU 之间的访存顺序见 @memory-model。`fence.mem`、`fence.sa`、`fence.all` 提供显式完成边界，`kernel.end` 报告 kernel 完成并隐含 `fence.all`（见 @scalar-sync）。
 
 === 内存模型 <memory-model>
 
@@ -350,7 +344,7 @@ ISA 按五个数据域及其数据流划分功能族：
 
 编码原则：
 + 所有 `reserved` / `rsv*` 字段必须为 0，非零组合为保留编码。
-+ 寄存器与配置槽编号合法范围按类别决定：Tile / Vec32 / Scalar 为 `0..31`，Acc 为 `0..15`，MatAcc（`c`）为 `0..3`（`4..7` 预留），配置槽 `MC` / `VC` / `MD` 为 `0..7`；越界编号为保留编码。
++ 寄存器与配置槽编号合法范围按类别决定：Tile / Vec32 / Scalar 为 `0..31`，Acc 为 `0..15`，MatAcc（`c`）为 `0..3`，配置槽 `MC` / `VC` / `MD` 为 `0..7`。
 + 译码按 `q` → `major4` → `funct3` → `sel3` 分层。常用操作数字段位置全局固定（`D5` 在 `[6:2]`，第一源 / `xBase` 在 `[11:7]`，第二源 / 索引 / `vIdx` / `vCol` / `N5` 在 `[16:12]`），寄存器读取可在译码完成前开始。
 + `sel3` 高位优先放域选择（`dom2`）或配置池选择（`sel2`），变体位（`BX`、`IS`、`DIR`、`TF`、`BM`）固定占 `[25]`。
 
