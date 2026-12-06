@@ -67,7 +67,7 @@
   | `f32(v)`                                           | 转换为 `f32`                                                 |
   | `bf16_to_f32(imm)`                                 | 将 16-bit BF16 位模式零扩展并左移 16 bit 得到 `f32` 位模式   |
   | `decode_scalar(xS)`                                | 将 `x[xS][31:0]` 按原始位模式解释为 `f32`                    |
-  | `quant_q8s32(x, s)`、`sat_rne(x)`                  | `q8s32` 量化与饱和 RNE 取整，定义见 @quantization            |
+  | `quant_q8s32(x, s)`、`div_f32(x, s)`、`sat_rne(x)`| `q8s32` 量化、`f32` RNE 除法与饱和取整，定义见 @quantization |
   | `exp2_approx(x)`、`rcp_approx(x)`、`rsqrt_approx(x)` | `f32` 近似 $2^x$、$1 \/ x$、$1 \/ sqrt(x)$，见 @elementwise-approx |
   | $sum_j$、$max_j$、$max_j abs(...)$                 | 对下标 $j$ 归约求和、取大、取绝对值最大                      |
   | `tree_reduce(...)`、`argmax_tree(...)`             | 相邻二叉树归约与最大值索引归约，定义见 @reduce-areduce 与 @reduce-argmax |
@@ -351,23 +351,26 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
 
 = 标量、同步与配置 <ctrl-cfg>
 
-本章定义 NPU 同步与结束指令（`SYS`）以及共享配置池的写入与绑定指令（`CFG_SETI`、`CFG_REG`、`CFG_BIND`）。它们均位于 `q = 10`、`major4[31:30] = 01` 的标量前端控制子空间。
+本章定义系统同步与结束指令（`SYS`）以及共享配置寄存器的写入与绑定指令（`CFG_SETI`、`CFG_REG`、`CFG_BIND`），均位于 `q = 10`、`major4 = 0100..0111`。
 
 == 标量与同步 <scalar-sync>
 
-标量指令集采用 RV64IM（`q = 11`）：标量算术、逻辑、比较、分支、跳转与标量访存按 RISC-V 规范执行，不在本手册重复定义。
+标量指令集采用 RV64IM（`q = 11`），其算术、逻辑、比较、分支、跳转与标量访存语义遵循 RISC-V 规范，不在本手册重复定义。RV64IM 的 `fence` 指令仅按 RISC-V 规范约束标量访存序，不等待在途 NPU 操作；标量与 NPU 之间的访存同步须使用本节定义的 `fence.mem` 或 `fence.all`。
 
-#instruction-table(caption: [同步与结束指令])[
-  | 指令          | 格式  | 操作                                      | 说明                                |
-  | :-----------: | :---: | ----------------------------------------- | ----------------------------------- |
-  | `fence.mem`   | Z     | 等待此前所有访存读完成、访存写可见。      | 后续标量和 NPU 访存均须等待。       |
-  | `fence.all`   | Z     | 等待此前全部在途 NPU 操作完成。           | 后续访存及 NPU 操作均须等待。       |
-  | `kernel.end`  | Z     | 报告 kernel 完成并进入 `DONE` 态。        | 隐含 `fence.all`。                  |
+#manual-table(
+  columns: (1.1fr, 0.45fr, 4.6fr),
+  caption: [同步与结束指令],
+)[
+  | 指令          | 格式 | 语义                                                                                                                                   |
+  | :-----------: | :--: | -------------------------------------------------------------------------------------------------------------------------------------- |
+  | `fence.mem`   | Z    | 等待程序序在先的全部 NPU 访存（load、store 与 gather）完成，确保在先 load 已读完目标字节、在先 store 对后续标量访存及外部内存全局可见。 |
+  | `fence.all`   | Z    | 在 `fence.mem` 语义之上，进一步等待程序序在先的全部在途 NPU 指令执行完毕且可能触发的异步异常全部收敛，再继续执行后续指令。             |
+  | `kernel.end`  | Z    | 隐含 `fence.all`，待全部在途 NPU 操作完成后将 `STATUS` 置为 `DONE` 并停机通知主机。                                                    |
 ]
 
-`SYS` 位于 `q = 10`、`major4 = 0111`，使用 Z 格式。`funct3[24:22]` 依次选择 `000`（`fence.mem`）、`001`（`fence.all`）和 `010`（`kernel.end`），`011..111` 保留。`rsv3[27:25]` 与 `rsv20[21:2]` 必须为 0。
-
 #rivet-encoding-figure(sys-schema, caption: [同步与结束格式 (SYS, Z)])
+
+`SYS` 位于 `q = 10`、`major4 = 0111`，使用 Z 格式。`rsv3[27:25]` 与 `rsv20[21:2]` 必须置 0，`funct3 = 011..111` 为保留编码。
 
 #example[
   设 `mc1` 配置为 $1 times 1$（`t0` 绑定 `mc1` 与 `md0`），`x1` 指向的字节初始为 `0x11`，`x2` 为 `0x22`：
@@ -383,34 +386,23 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
 
 == 配置与绑定 <configuration>
 
-共享配置池包含 `MC`（`mc0..mc7`）、`VC`（`vc0..vc7`）和 `MD`（`md0..md7`）。`mc0`、`vc0` 和 `md0` 为只读默认槽。保留编码（如槽号越界或非零保留位）在译码阶段触发 `ILLEGAL_INST`；合法编码且目的为 `0` 号槽的写指令作为空操作忽略，不修改状态也不校验写入值。
+共享配置寄存器分为 `MC`（`mc0..mc7`）、`VC`（`vc0..vc7`）和 `MD`（`md0..md7`）三组。编号越界（`8..31`）或保留位非零触发 `ILLEGAL_INST`；合法编码下以只读默认配置寄存器 `mc0`、`vc0` 或 `md0` 为目的的配置写指令按空操作（NOP）处理，不修改架构状态，亦不校验写入值。
 
 #instruction-table(
-  columns: (1.5fr, 0.45fr, 2.2fr, 1.9fr),
+  columns: (1.2fr, 0.45fr, 2.1fr, 2.6fr),
   caption: [配置与绑定指令],
 )[
-  | Instruction    | Format  | Operation                            | Summary                                      |
-  | :------------- | :-----: | ------------------------------------ | -------------------------------------------- |
-  | `mc.seti`      | I       | `mc[K] = (imm16[5:0], imm16[11:6])`  | 立即数设置 2D 形状槽 `mcK`。                 |
-  | `vc.seti`      | I       | `vc[K] = imm16[5:0]`                 | 立即数设置 1D 长度槽 `vcK`。                 |
-  | `md.seti{.t}`  | I       | `md[K] = (zext(imm16), tf)`          | 立即数设置访存描述符 `mdK`（`.t` 置转置）。  |
-  | `mc.setx`      | R       | `mc[K] = (x[xRows], x[xCols])`       | 从两个 Scalar 设置 `mcK` 行列数。            |
-  | `vc.setx`      | R       | `vc[K] = x[xLen]`                    | 从 Scalar 设置 `vcK` 长度。                  |
-  | `md.setx{.t}`  | R       | `md[K] = (x[xStride][31:0], tf)`     | 从 Scalar 设置 `mdK` 步长（`.t` 置转置）。   |
-  | `bind.cfg`     | R       | `cfg_id[D..D+N] = K`                 | 将连续数据寄存器绑定到 `mcK` / `vcK`。       |
-  | `bind.mem`     | R       | `md_id[D..D+N] = K`                  | 将连续数据寄存器绑定到 `mdK`。               |
+  | 指令          | 格式 | 操作                                 | 说明                                           |
+  | :------------ | :--: | ------------------------------------ | ---------------------------------------------- |
+  | `mc.seti`     | I    | `mc[K] = (imm16[5:0], imm16[11:6])`  | 立即数设置二维形状寄存器 `mcK`。               |
+  | `vc.seti`     | I    | `vc[K] = imm16[5:0]`                 | 立即数设置一维长度寄存器 `vcK`。               |
+  | `md.seti{.t}` | I    | `md[K] = (zext(imm16), tf)`          | 立即数设置访存描述符 `mdK`（`.t` 置转置）。    |
+  | `mc.setx`     | R    | `mc[K] = (x[xRows], x[xCols])`       | 从两个 Scalar 设置 `mcK` 行列数。              |
+  | `vc.setx`     | R    | `vc[K] = x[xLen]`                    | 从 Scalar 设置 `vcK` 长度。                    |
+  | `md.setx{.t}` | R    | `md[K] = (x[xStride][31:0], tf)`     | 从 Scalar 设置 `mdK` 步长（`.t` 置转置）。     |
+  | `bind.cfg`    | R    | `cfg_id[D..D+N] = K`                 | 将连续数据寄存器绑定到 `mcK` 或 `vcK`。        |
+  | `bind.mem`    | R    | `md_id[D..D+N] = K`                  | 将连续数据寄存器绑定到 `mdK`。                 |
 ]
-
-配置与绑定指令位于 `q = 10`：`CFG_SETI`（`major4 = 0100`）使用 I 格式，`CFG_REG`（`major4 = 0101`）和 `CFG_BIND`（`major4 = 0110`）使用 R 格式。
-
-#rivet-encoding-figure(
-  cfg-seti-schema,
-  caption: [立即数写配置槽格式 (CFG_SETI, I)],
-)
-
-#rivet-encoding-figure(cfg-reg-schema, caption: [配置槽写入格式 (CFG_REG, R)])
-
-#rivet-encoding-figure(cfg-bind-schema, caption: [配置绑定格式 (CFG_BIND, R)])
 
 === 立即数配置（`CFG_SETI`） <cfg-seti>
 
@@ -421,14 +413,16 @@ md.seti    mdK, stride
 md.seti.t  mdK, stride
 ```
 
-各配置组的 `imm16[22:7]` 子字段布局如下：
-- `mc.seti`（`sel2 = 00`，`funct3 = 000`）：`imm16[5:0]` 为 `rows`，`imm16[11:6]` 为 `cols`，`imm16[15:12]` 须为 0（非零为保留编码）。
-- `vc.seti`（`sel2 = 01`，`funct3 = 000`）：`imm16[5:0]` 为 `len`，`imm16[15:6]` 须为 0（非零为保留编码）。
-- `md.seti` / `md.seti.t`（`sel2 = 10`）：将 `imm16` 零扩展到 32-bit 无符号整数（$[0, 65535]$）写入 `stride_bytes`，同时分别将 `tf` 置 `0`（`funct3 = 000`）或 `1`（`funct3 = 001`）。
+#rivet-encoding-figure(cfg-seti-schema, caption: [立即数配置格式 (CFG_SETI, I)])
 
-写入槽 `1..7` 时，`mc.seti` / `vc.seti` 要求 `rows`、`cols`、`len` 在 $[1, 32]$ 内，否则触发 `CFG_VALUE_ERR`。
+`CFG_SETI` 位于 `q = 10`、`major4 = 0100`，使用 I 格式。各配置组的 `imm16[22:7]` 解释规则如下：
+- `mc.seti`（`sel2 = 00`，`funct3 = 000`）：`imm16[5:0]` 为 `rows`，`imm16[11:6]` 为 `cols`，`imm16[15:12]` 须置 0。
+- `vc.seti`（`sel2 = 01`，`funct3 = 000`）：`imm16[5:0]` 为 `len`，`imm16[15:6]` 须置 0。
+- `md.seti` / `md.seti.t`（`sel2 = 10`）：将 `imm16` 零扩展至 32-bit 无符号整数（$[0, 65535]$）写入 `stride_bytes`，并按 `funct3` 将 `tf` 置为 `0`（`000`）或 `1`（`001`）。
 
-=== 标量写配置槽（`CFG_REG`） <cfg-reg>
+写入 `1..7` 号配置寄存器时，`mc.seti` 与 `vc.seti` 要求 `rows`、`cols`、`len` 落在 $[1, 32]$ 内，否则触发 `CFG_VALUE_ERR`。
+
+=== 标量配置（`CFG_REG`） <cfg-reg>
 
 ```asm
 mc.setx    mcK, xRows, xCols
@@ -437,10 +431,11 @@ md.setx    mdK, xStride
 md.setx.t  mdK, xStride
 ```
 
-- `mc.setx` / `vc.setx`：校验 `x[xRows]`、`x[xCols]`、`x[xLen]` 须在 $[1, 32]$ 内（完整 64-bit 值校验），越界触发 `CFG_VALUE_ERR`。
-- `md.setx` / `md.setx.t`：校验 `x[xStride]` 可由无符号 32-bit 表示（`x[xStride][63:32] == 0`），否则触发 `CFG_VALUE_ERR`；通过后写入低 32 bit 并将 `tf` 置 `0`（`TF = 0`）或 `1`（`TF = 1`）。
+#rivet-encoding-figure(cfg-reg-schema, caption: [标量配置格式 (CFG_REG, R)])
 
-`funct3 = 000` 选择 `setx`，`funct3 = 001..111` 保留。
+`CFG_REG` 位于 `q = 10`、`major4 = 0101`，使用 R 格式，`funct3 = 000`（`001..111` 保留），`rsv5[21:17]` 须置 0。写入 `1..7` 号配置寄存器时的参数校验与行为如下：
+- `mc.setx`（`sel2 = 00`，`TF = 0`）与 `vc.setx`（`sel2 = 01`，`TF = 0`）：按完整 64-bit 无符号值校验 `x[xRows]`、`x[xCols]`、`x[xLen]` 须落在 $[1, 32]$ 内，越界触发 `CFG_VALUE_ERR`；`vc.setx` 的 `B5[16:12]` 须置 0。
+- `md.setx` / `md.setx.t`（`sel2 = 10`）：校验 `x[xStride][63:32] == 0`，否则触发 `CFG_VALUE_ERR`；通过后将 `x[xStride][31:0]` 写入 `stride_bytes`，并按 `TF` 将 `tf` 置为 `0` 或 `1`。`B5[16:12]` 须置 0。
 
 === 寄存器绑定（`CFG_BIND`） <cfg-bind>
 
@@ -450,7 +445,9 @@ bind.cfg  vD,       vcK[, N]
 bind.mem  {t,a,v}D, mdK[, N]
 ```
 
-`bind.cfg` 与 `bind.mem` 将从 `D` 开始、偏移 `0..N` 的连续数据寄存器 `D .. D + N` 绑定到共享槽 `K`（$0 <= K <= 7$）；省略 `N` 时默认为 `0`（仅绑定单个寄存器 `D`）。若 `D + N` 超出该数据域寄存器上限，视为保留编码（`ILLEGAL_INST`）。`funct3 = 001..111` 保留。
+#rivet-encoding-figure(cfg-bind-schema, caption: [寄存器绑定格式 (CFG_BIND, R)])
+
+`CFG_BIND` 位于 `q = 10`、`major4 = 0110`，使用 R 格式，`funct3 = 000`（`001..111` 保留），`rsv5[21:17]` 须置 0。`bind.cfg`（`BM = 0`）与 `bind.mem`（`BM = 1`）将从 `D` 起的连续数据寄存器 `D .. D + N` 绑定到配置寄存器 `K`（$0 <= K <= 7$），省略 `N` 时默认为 `0`（仅绑定单个寄存器 `D`）。`K >= 8` 或 `D + N` 超出对应寄存器类编号上限（`Tile` 与 `Vec` 为 31，`Acc` 为 15）均属保留编码，触发 `ILLEGAL_INST`。
 
 #example[
   配置一块 $16 times 32$ 的行主序矩阵视图（步长存放在 `xStride`），并将 `t0..t3` 绑定到该视图：
@@ -465,27 +462,21 @@ bind.mem  {t,a,v}D, mdK[, N]
 
 = 地址与访存 <memory>
 
-NPU 访存指令由标量寄存器 `xBase` 提供内存基址，结合数据寄存器绑定的 `MC`/`VC`（有效区域）和 `MD`（无符号步长与转置）执行访存。访存指令不修改 `xBase` 与绑定描述符。标量访存由 RV64IM 执行，两者之间的内存序见 @memory-model。
+本章定义位于 `q = 01`、`major4 = 0000`（`MEM`）的 NPU 访存指令，包括二维矩阵与一维向量的整块读写及基于索引向量的 gather 加载。访存指令由标量寄存器 `xBase` 提供内存基址，结合目标或源寄存器绑定的 `MC`/`VC`（有效区域）与 `MD`（步长与转置标志）计算元素地址，且不修改 `xBase` 与绑定配置。NPU 与标量访存之间的内存序见 @memory-model。
 
 #instruction-table(
-  columns: (1.5fr, 0.5fr, 2.5fr, 2.1fr),
+  columns: (1.2fr, 0.45fr, 2.2fr, 2.65fr),
   caption: [地址与访存指令],
 )[
-  | Instruction     | Format  | Operation                    | Summary                                                     |
-  | :-------------- | :-----: | ---------------------------- | ----------------------------------------------------------- |
-  | `{t,a}load`     | M       | D[i,j] = memory[addr(i,j)]   | 以 `xBase + offset` 与绑定 `MD` 加载 Tile / Acc 有效区域。  |
-  | `{t,a}store`    | M       | memory[addr(i,j)] = S[i,j]   | 将 Tile / Acc 有效区域写回内存。                            |
-  | `vload`         | M       | D[j] = memory[addr(j)]       | 以 `xBase + offset` 与绑定 `MD` 加载 Vec 有效区域。       |
-  | `vstore`        | M       | memory[addr(j)] = S[j]       | 将 Vec 有效区域写回内存。                                 |
-  | `tload.gather`  | R       | D[i,j] = memory[gaddr(i,j)]  | 以 Vec 索引向量 gather 加载到 Tile 行。                   |
-  | `vload.gather`  | R       | D[j] = memory[gaddr(j)]      | 以 Vec 索引向量 gather 加载到 Vec。                     |
+  | 指令            | 格式 | 操作                         | 说明                                                       |
+  | :-------------- | :--: | ---------------------------- | ---------------------------------------------------------- |
+  | `{t,a}load`     | M    | `D[i,j] = memory[addr(i,j)]` | 以 `xBase + offset` 与绑定 `MD` 加载 Tile 或 Acc 有效区域。|
+  | `{t,a}store`    | M    | `memory[addr(i,j)] = S[i,j]` | 将 Tile 或 Acc 有效区域写回内存。                          |
+  | `vload`         | M    | `D[j] = memory[addr(j)]`     | 以 `xBase + offset` 与绑定 `MD` 加载 Vec 有效区域。        |
+  | `vstore`        | M    | `memory[addr(j)] = S[j]`     | 将 Vec 有效区域写回内存。                                  |
+  | `tload.gather`  | R    | `D[i,j] = memory[gaddr(i,j)]`| 以 Vec 索引向量 gather 加载到 Tile 行。                    |
+  | `vload.gather`  | R    | `D[j] = memory[gaddr(j)]`    | 以 Vec 索引向量 gather 加载到 Vec。                        |
 ]
-
-`MEM` 位于 `q = 01`、`major4 = 0000`，`sel3 = {dom2, 0}`。`funct3 = 000` 为整块 load，`001` 为整块 store，均使用 M 格式；`010` 为 gather load，使用 R 格式且仅支持 Tile（`dom2 = 00`）和 Vec（`dom2 = 11`）；`011..111` 保留。两种格式均将 `xBase5` 放在 `[11:7]`，数据寄存器放在 `[6:2]`。
-
-#rivet-encoding-figure(mem-block-schema, caption: [整块访存格式 (MEM, M)])
-
-#rivet-encoding-figure(mem-gather-schema, caption: [Gather 访存格式 (MEM, R)])
 
 == 矩阵与向量整块访存 <mem-block>
 
@@ -500,24 +491,30 @@ vload   vD, offset(xBase)
 vstore  vS, offset(xBase)
 ```
 
-整块访存的有效基址定义为：
+#rivet-encoding-figure(mem-block-schema, caption: [整块访存格式 (MEM, M)])
 
-$ "eff_addr" = x["xBase"] + ("zext"("uimm10") << "shift") $
+整块访存使用 M 格式，`q = 01`、`major4 = 0000`，`sel3 = {dom2, 0}`（`[25]` 须置 0，`dom2 = 10` 保留），`funct3` 取 `000`（load）或 `001`（store）。整块访存的有效基址定义为：
 
-`uimm10[21:12]` 为范围 $[0, 1023]$ 的无符号立即数，移位量 `shift` 由数据域决定：
+$ "eff_addr" = x["xBase"] + (op("zext")("uimm10") << "shift") $
+
+`uimm10[21:12]` 为范围 $[0, 1023]$ 的无符号立即数，左移量 `shift` 由寄存器类决定：
 
 #manual-table(
   columns: (0.8fr, 0.6fr, 1.35fr, 1.7fr, 1.75fr),
-  caption: [整块访存按域缩放偏移规则],
+  caption: [整块访存偏移倍增规则],
 )[
-  | 数据域  | `dom2`  | 缩放系数             | 字节偏移范围     | 汇编示例                 |
-  | ------- | :-----: | :------------------: | ---------------- | ------------------------ |
-  | Tile    | `00`    | `× 32 B`（`<< 5`）   | `[0, 32736]` B   | `tload t1, 1024(xW)`     |
-  | Acc     | `01`    | `× 128 B`（`<< 7`）  | `[0, 130944]` B  | `astore a0, 4096(xOut)`  |
-  | Vec   | `11`    | `× 4 B`（`<< 2`）    | `[0, 4092]` B    | `vload v1, 128(xS)`      |
+  | 寄存器类 | `dom2` | 倍增系数           | 字节偏移范围    | 汇编示例                |
+  | -------- | :----: | :----------------: | --------------- | ----------------------- |
+  | Tile     | `00`   | `× 32 B`（`<< 5`） | `[0, 32736]` B  | `tload t1, 1024(xW)`    |
+  | Acc      | `01`   | `× 128 B`（`<< 7`）| `[0, 130944]` B | `astore a0, 4096(xOut)` |
+  | Vec      | `11`   | `× 4 B`（`<< 2`）  | `[0, 4092]` B   | `vload v1, 128(xS)`     |
 ]
 
-汇编操作数 `offset` 为字节偏移量，须落在上表范围内且为缩放系数的整数倍，编码为 `uimm10 = offset >> shift`；零偏移可写作 `0(xBase)` 或 `(xBase)`。从同一基址可寻址连续 32 个满尺寸块的起点（Tile 1 KiB、Acc 4 KiB、Vec 128 B）。
+汇编操作数 `offset` 为字节偏移量，须落在上表范围内且为倍增系数的整数倍，编码为 `uimm10 = offset >> shift`；零偏移可写作 `0(xBase)` 或 `(xBase)`。
+
+#note[
+  10-bit 无符号偏移经按类倍增后，可从同一基址寻址连续 32 个满尺寸块的起点（Tile 1 KiB、Acc 4 KiB、Vec 128 B）。
+]
 
 所有访存地址均按 64-bit 无符号整数计算。对 `Tile` 和 `Acc` 二维内存视图（`elem_bytes` 对 `Tile` 为 1，对 `Acc` 为 4），正常坐标映射（`MD.tf = 0`）下的元素字节地址为：
 
@@ -555,11 +552,11 @@ store:
         memory[addr(j)] ← S[j]
 ```
 
-`Acc` 和 `Vec` 访存要求绑定 `MD.tf == 0`，否则触发 `CFG_USAGE_ERR`；元素地址须按元素宽自然对齐（`Acc`/`Vec` 4 字节对齐），否则触发 `NPU_MEM_MISALIGN`。
+`Acc` 和 `Vec` 访存要求绑定 `MD.tf == 0`，否则触发 `CFG_USAGE_ERR`；且要求有效基址 `eff_addr` 与绑定 `MD.stride_bytes` 均为 4 字节对齐，否则触发 `NPU_MEM_MISALIGN`。
 
 === 转置 <transpose>
 
-绑定 `MD` 的 `tf = 1` 仅对块 `Tile` 访存（`tload` / `tstore`）合法，交换访存坐标：
+绑定 `MD` 的 `tf = 1` 仅对块 `Tile` 访存（`tload` / `tstore`）合法，访存时交换行列坐标：
 
 ```text
 load:  tD[i,j] ← memory[addr(j,i)]
@@ -575,16 +572,20 @@ tload.gather  tD, (xBase), vIdx
 vload.gather  vD, (xBase), vIdx
 ```
 
-`vIdx` 为 `Vec` 索引向量，每个有效 lane 按无符号 32-bit（`u32`）解释；绑定 `MD.stride_bytes` 按无符号 32-bit（`u32`）解释，且要求 `MD.tf == 0`（否则触发 `CFG_USAGE_ERR`）。
+#rivet-encoding-figure(mem-gather-schema, caption: [Gather 访存格式 (MEM, R)])
 
-gather 要求索引向量有效长度不少于本次访存条目数，否则触发 `CFG_USAGE_ERR`：
+Gather 加载使用 R 格式，`q = 01`、`major4 = 0000`、`funct3 = 010`（`011..111` 保留），`sel3 = {dom2, 0}` 仅支持 `Tile`（`dom2 = 00`）与 `Vec`（`dom2 = 11`），`rsv5[21:17]` 须置 0。
+
+`vIdx` 为 `Vec` 索引向量，每个有效 lane 按无符号 32-bit（`u32`）解释；绑定 `MD.stride_bytes` 按无符号 32-bit（`u32`）解释，且要求 `MD.tf == 0`（否则触发 `CFG_USAGE_ERR`）。`vload.gather` 还要求 `x[xBase]` 与绑定 `MD.stride_bytes` 均为 4 字节对齐，否则触发 `NPU_MEM_MISALIGN`。
+
+Gather 加载要求索引向量有效长度不少于本次访存条目数，否则触发 `CFG_USAGE_ERR`：
 - `tload.gather`：要求 $op("len")("vIdx") >= op("rows")("tD")$。
 - `vload.gather`：要求 $op("len")("vIdx") >= op("len")("vD")$。
 
 `tload.gather` 的元素地址按 64-bit 无符号算术计算：
 
 $
-  op("gaddr")(i,j) = x["xBase"] + "zext64"("vIdx"[i]) dot "zext64"("stride_bytes") + j
+  op("gaddr")(i,j) = x["xBase"] + op("zext64")("vIdx"[i]) dot op("zext64")("stride_bytes") + j
 $
 
 ```text
@@ -596,7 +597,7 @@ for 0 <= i < rows(tD):
 `vload.gather` 的元素地址按 64-bit 无符号算术计算：
 
 $
-  op("gaddr")(j) = x["xBase"] + "zext64"("vIdx"[j]) dot "zext64"("stride_bytes")
+  op("gaddr")(j) = x["xBase"] + op("zext64")("vIdx"[j]) dot op("zext64")("stride_bytes")
 $
 
 ```text
@@ -605,7 +606,7 @@ for 0 <= j < len(vD):
 ```
 
 #example[
-  *Embedding 查表*：`v1` 保存 32 个 `u32` token ID（绑定默认 `vc0`），`xEmb` 与 `xScl` 分别指向 embedding 表与行 scale 表基址：
+  以下示例演示 Embedding 查表：`v1` 保存 32 个 `u32` token ID（绑定默认 `vc0`），`xEmb` 与 `xScl` 分别指向 embedding 表与行 scale 表基址：
 
   ```asm
   vload        v1, 0(xIds)           # md0: stride = 4B，连续加载 32 个 token ID
@@ -616,21 +617,29 @@ for 0 <= j < len(vD):
 
 = 填充与搬运 <data-movement>
 
-本章定义 Acc 与 Vec 的填充、复制、行搬运、lane 搬运及广播指令，均位于 `q = 01`（`major4 = 0001..0011`）。`fill` 将 BF16 立即数扩展为 `f32` 位模式，其余指令按原始 32-bit 位模式搬运数据。
+本章定义 Acc 与 Vec 的填充、复制、行搬运、lane 写入及广播指令，均位于 `q = 01`、`major4 = 0001..0011`。`fill` 将 BF16 立即数扩展为 `f32` 位模式，其余指令均按原始 32-bit 位模式搬运数据。
 
-#instruction-table(caption: [填充与搬运指令])[
-  | Instruction     | Format  | Operation                | Summary                                                 |
-  | :-------------: | :-----: | ------------------------ | ------------------------------------------------------- |
-  | `{a,v}fill`     | I       | D[p] = bf16_to_f32(imm)  | 将 BF16 立即数扩展为 `f32` 填入 Acc / Vec 有效区域。  |
-  | `{a,v}fillx`    | R       | D[p] = xS                | 用 Scalar 低 32 bit 原始位模式填充有效区域。            |
-  | `{a,v}copy`     | R       | D[p] = S[p]              | 复制同域 Acc 或 Vec 的有效数据。                      |
-  | `ainsert.row`   | R       | D[rd,j] = S[j]           | 将 Vec 写入 Acc 的指定行。                            |
-  | `aextract.row`  | R       | D[j] = S[rs,j]           | 从 Acc 指定行提取到 Vec。                             |
-  | `vinsert`       | R       | D[lane] = xS             | 将 Scalar 低 32 bit 写入 Vec 的指定 lane。            |
-  | `vbroadcast`    | R       | D[j] = S[lane]           | 将源 Vec 的指定 lane 广播到目的有效区域。             |
+#instruction-table(
+  columns: (1.45fr, 0.45fr, 2.2fr, 2.55fr),
+  caption: [填充与搬运指令],
+)[
+  | 指令            | 格式 | 操作                     | 说明                                                    |
+  | :-------------: | :--: | ------------------------ | ------------------------------------------------------- |
+  | `{a,v}fill`     | I    | `D[p] = bf16_to_f32(imm)`| 将 BF16 立即数扩展为 `f32` 填入 Acc 或 Vec 有效区域。   |
+  | `{a,v}fillx`    | R    | `D[p] = x[xS][31:0]`     | 用 Scalar 低 32 bit 原始位模式填充有效区域。            |
+  | `{a,v}copy`     | R    | `D[p] = S[p]`            | 复制同类 Acc 或 Vec 的有效数据。                        |
+  | `ainsert.row`   | R    | `D[rd,j] = S[j]`         | 将 Vec 写入 Acc 的指定行。                              |
+  | `aextract.row`  | R    | `D[j] = S[rs,j]`         | 从 Acc 指定行提取到 Vec。                               |
+  | `vinsert`       | R    | `D[lane] = x[xS][31:0]`  | 将 Scalar 低 32 bit 写入 Vec 的指定 lane。              |
+  | `vbroadcast`    | R    | `D[j] = S[lane]`         | 将源 Vec 的指定 lane 广播到目的有效区域。               |
 ]
 
-`FILL_IMM`（`major4 = 0001`）使用 I 格式，`funct3[25:23] = 000`（`001..111` 保留）；`REG_MOVE`（`major4 = 0010`）使用 R 格式，`funct3 = 000` 为 `fillx`、`001` 为 `copy`（`010..111` 保留），`[21:12]` 必须为 0。两者的 `dom2` 取 `01`（Acc）或 `11`（Vec），`00`/`10` 保留。
+== 填充指令 <fill-instr>
+
+```asm
+{a,v}fill   D, imm
+{a,v}fillx  D, xS
+```
 
 #rivet-encoding-figure(
   fill-instr-schema,
@@ -642,36 +651,14 @@ for 0 <= j < len(vD):
   caption: [寄存器填充与复制格式 (REG_MOVE, R)],
 )
 
-行搬运与 lane 操作共用 `ROW_LANE_MOVE`（`major4 = 0011`，R 格式）；`[27:26]` 和 `[21:17]` 必须为 0，`IS` 选择索引来源，`funct3 = 100..111` 保留。
+`FILL_IMM`（`q = 01`、`major4 = 0001`，I 格式）的 `funct3[25:23] = 000`（`001..111` 保留）；`REG_MOVE`（`q = 01`、`major4 = 0010`，R 格式）由 `funct3` 选择 `fillx`（`000`）或 `copy`（`001`，见 @copy-instr），`010..111` 保留，且 `[25]` 与 `rsv10[21:12]` 须置 0。两者的 `dom2` 取 `01`（Acc）或 `11`（Vec），`00` 与 `10` 保留。
 
-#rivet-encoding-figure(
-  row-lane-move-schema,
-  caption: [行搬运与 lane 操作格式 (ROW_LANE_MOVE, R)],
-)
+- `{a,v}fill`：将 `imm16` 按 BF16 位模式零扩展并左移 16 bit 得到 32-bit `f32` 位模式（`zext(imm16) << 16`），按原始位模式写入（不规范化 NaN）；汇编操作数 `imm` 可写为 BF16 可精确表示的浮点字面量或 16-bit 原始位模式。
+- `{a,v}fillx`：取 `x[xS][31:0]` 原始位模式写入目的有效区域。
 
-#manual-table(
-  columns: (0.6fr, 2.3fr, 0.8fr, 0.8fr, 1fr),
-  caption: [ROW_LANE_MOVE 的操作编码],
-)[
-  | `funct3`  | 指令                       | D5     | S5      | index5     |
-  | --------- | -------------------------- | ------ | ------- | ---------- |
-  | `000`     | `ainsert.row aD[rd], vS`   | Acc    | Vec   | 目的行     |
-  | `001`     | `aextract.row vD, aS[rs]`  | Vec  | Acc     | 源行       |
-  | `010`     | `vinsert vD[lane], xS`     | Vec  | Scalar  | 目的 lane  |
-  | `011`     | `vbroadcast vD, vS[lane]`  | Vec  | Vec   | 源 lane    |
+#note[
+  BF16 与 `f32` 具有相同的 1-bit 符号位与 8-bit 指数位，常用浮点常数（$plus.minus 0$、$plus.minus 1$、$plus.minus 0.5$、$plus.minus infinity$ 等）均可由 BF16 精确表示。
 ]
-
-索引越界（`rd >= rows(aD)`、`rs >= rows(aS)`、`lane >= len(v)`）触发 `CFG_USAGE_ERR`。
-
-== 填充指令 <fill-instr>
-
-```asm
-{a,v}fill   D, imm
-{a,v}fillx  D, xS
-```
-
-- `{a,v}fill`：`imm16` 按 BF16 位模式解释，零扩展后左移 16 bit 得到 `f32`（`zext(imm16) << 16`），常用浮点常数（$plus.minus 0$、$plus.minus 1$、$plus.minus 0.5$、$plus.minus infinity$ 等）均可精确表示。
-- `{a,v}fillx`：截取 `x[xS]` 低 32 bit 写入目标有效区域。
 
 ```text
 matrix:
@@ -690,7 +677,7 @@ vector:
 {a,v}copy D, S
 ```
 
-`copy` 按位复制同域源寄存器的有效元素到目的有效区域，要求源与目的有效形状相同（否则触发 `CFG_USAGE_ERR`），目的有效区域之外的物理位置保持不变。
+`{a,v}copy` 位于 `REG_MOVE`（`funct3 = 001`，格式见 @fill-instr），按位复制同类源寄存器的有效区域至目的寄存器，要求源与目的有效形状一致（`rows`/`cols` 或 `len` 相等），否则触发 `CFG_USAGE_ERR`。
 
 ```text
 matrix:
@@ -704,7 +691,7 @@ vector:
 ```
 
 #example[
-  将 `a0` 和 `a1` 绑定到同一形状槽，再把 `a0` 的有效元素复制到 `a1`：
+  将 `a0` 和 `a1` 绑定到同一形状配置寄存器，再把 `a0` 的有效元素复制到 `a1`：
 
   ```asm
   bind.cfg a0, mc1, 1
@@ -712,14 +699,35 @@ vector:
   ```
 ]
 
-== Acc 和 Vec 的行搬运 <row-move-acc>
+== Acc 与 Vec 行搬运 <row-move-acc>
 
 ```asm
-ainsert.row  aD[rd], vS
-aextract.row vD,     aS[rs]
+ainsert.row  aD[rd],   vS
+ainsert.row  aD[xIdx], vS
+aextract.row vD,       aS[rs]
+aextract.row vD,       aS[xIdx]
 ```
 
-在 Vec 与 Acc 指定行之间按位搬运数据，要求 `len(v) == cols(a)` 且行号在有效行数内（否则触发 `CFG_USAGE_ERR`）。
+行搬运与 lane 操作（见 @lane-move）共用 `ROW_LANE_MOVE`（`q = 01`、`major4 = 0011`，R 格式）；`rsv2[27:26]` 与 `rsv5[21:17]` 须置 0，`IS` 选择索引来源，`funct3 = 100..111` 保留。
+
+#rivet-encoding-figure(
+  row-lane-move-schema,
+  caption: [行搬运与 lane 操作格式 (ROW_LANE_MOVE, R)],
+)
+
+#manual-table(
+  columns: (0.65fr, 2.35fr, 0.8fr, 0.8fr, 1.0fr),
+  caption: [ROW_LANE_MOVE 操作编码],
+)[
+  | `funct3` | 指令                       | `dst` | `src1` | `index5`  |
+  | -------- | -------------------------- | ----- | ------ | --------- |
+  | `000`    | `ainsert.row aD[rd], vS`   | Acc   | Vec    | 目的行    |
+  | `001`    | `aextract.row vD, aS[rs]`  | Vec   | Acc    | 源行      |
+  | `010`    | `vinsert vD[lane], xS`     | Vec   | Scalar | 目的 lane |
+  | `011`    | `vbroadcast vD, vS[lane]`  | Vec   | Vec    | 源 lane   |
+]
+
+`IS = 0` 时使用 5-bit 无符号立即数 `index5`；`IS = 1` 时使用标量寄存器 `xIdx` 的完整 64-bit 无符号值 `x[xIdx]`。`ainsert.row` 与 `aextract.row` 在 Vec 与 Acc 指定行之间按位搬运数据，要求 `len(v) == cols(a)` 且行号小于对应 `Acc` 的有效行数 `rows(a)`，否则触发 `CFG_USAGE_ERR`。
 
 ```text
 ainsert.row:
@@ -731,80 +739,86 @@ aextract.row:
         vD[j] ← aS[rs,j]
 ```
 
-`ainsert.row` 仅修改目标 Acc 的第 `rd` 行，`aextract.row` 仅写入 `vD` 的有效 lane，其余位置保持原值。
+`ainsert.row` 仅修改 `aD` 的第 `rd` 行，其余行与有效区域之外的物理元素保持原值。
 
 == Vec lane 操作 <lane-move>
 
 ```asm
-vinsert    D[lane], xS
-vbroadcast D, S[lane]
+vinsert    vD[lane],  xS
+vinsert    vD[xLane], xS
+vbroadcast vD,        vS[lane]
+vbroadcast vD,        vS[xLane]
 ```
 
-`vinsert` 将 Scalar 低 32 bit 写入 Vec 的指定 lane，`vbroadcast` 将源 Vec 的指定 lane 广播到目的有效区域。`lane` 可由立即数或 Scalar 寄存器提供，越界触发 `CFG_USAGE_ERR`。
+`vinsert`（`funct3 = 010`）与 `vbroadcast`（`funct3 = 011`）共用 `ROW_LANE_MOVE` 编码（见 @row-move-acc），`IS = 0` 时使用 5-bit 无符号立即数 `index5`，`IS = 1` 时使用完整 64-bit 无符号值 `x[xLane]`。
+
+`vinsert` 将 `x[xS][31:0]` 写入 `vD` 的指定 lane，要求 `lane < len(vD)`；`vbroadcast` 将 `vS[lane]` 广播到 `vD` 的有效区域，要求 `lane < len(vS)`。索引越界触发 `CFG_USAGE_ERR`。
 
 ```text
 vinsert:
-    D[lane] ← x[xS][31:0]
+    vD[lane] ← x[xS][31:0]
 
 vbroadcast:
-    for 0 <= j < len(D):
-        D[j] ← S[lane]
+    for 0 <= j < len(vD):
+        vD[j] ← vS[lane]
 ```
 
-= 矩阵乘、流出与量化 <matrix>
+`vinsert` 仅更新 `vD` 的第 `lane` 个元素，其余元素保持原值。
 
-本章定义位于 `q = 10`、`major4[31:30] = 00` 子空间的矩阵与量化指令：`i8` 矩阵乘与点积（`MMA`）、`MatC` 累加器流出（`DRAIN`）以及 Acc 与 Tile 之间的按行量化 / 反量化（`QNT`）。
+= 矩阵乘、导出与量化 <matrix>
+
+本章定义位于 `q = 10`、`major4 = 0000..0010` 的矩阵计算与量化指令，包括 `i8` 矩阵乘与点积（`MMA`）、`MatC` 累加器导出（`DRAIN`）以及 Acc 与 Tile 之间的按行量化和反量化（`QNT`）。
 
 #instruction-table(
-  columns: (1.5fr, 0.45fr, 2.5fr, 1.9fr),
-  caption: [矩阵乘、流出与量化指令],
+  columns: (1.35fr, 0.45fr, 2.5fr, 2.35fr),
+  caption: [矩阵乘、导出与量化指令],
 )[
-  | Instruction          | Format  | Operation                                                            | Summary                                             |
-  | :------------------: | :-----: | -------------------------------------------------------------------- | --------------------------------------------------- |
-  | `mma.nt.zero`        | R       | $"cD"[m,n] = sum_k "tA"[m,k] times "tB"[n,k]$                        | `i8` 矩阵乘，写入 `i32` `cD` 并锁存形状 $(M, N)$。  |
-  | `mma.nt.acc`         | R       | $"cD"[m,n] += sum_k "tA"[m,k] times "tB"[n,k]$                       | `i8` 矩阵乘，累加到已初始化的 `cD`。                |
-  | `vmma.nt.zero`       | R       | $"cD"[0,n] = sum_k "tA"[r,k] times "tB"[n,k]$                        | Tile 行点积，写入 `cD` 并锁存形状 $(1, N)$。        |
-  | `vmma.nt.acc`        | R       | $"cD"[0,n] += sum_k "tA"[r,k] times "tB"[n,k]$                       | Tile 行点积，累加到已初始化的 `cD`。                |
-  | `adrain`             | R       | $"aD"[i,j] = op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$   | 将 `cS` 反量化为 `f32` 写入 `Acc`。                 |
-  | `adrain.add`         | R       | $"aD"[i,j] += op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$  | 将 `cS` 反量化为 `f32` 并累加到 `Acc`。             |
-  | `adrain.f32`         | R       | $"aD"[i,j] = op("f32")("cS"[i,j])$                                   | 将 `cS` 无 scale 转为 `f32` 写入 `Acc`。            |
-  | `vdrain`             | R       | $"vD"[j] = op("f32")("cS"[0,j]) times "xRow" times "vCol"[j]$        | 将 1 行 `cS` 反量化为 `f32` 写入 `Vec`。          |
-  | `vdrain.add`         | R       | $"vD"[j] += op("f32")("cS"[0,j]) times "xRow" times "vCol"[j]$       | 将 1 行 `cS` 反量化为 `f32` 并累加到 `Vec`。      |
-  | `vdrain.f32`         | R       | $"vD"[j] = op("f32")("cS"[0,j])$                                     | 将 1 行 `cS` 无 scale 转为 `f32` 写入 `Vec`。     |
-  | `aquant.rows.q8s32`  | R       | $"tD"[i,j] = op("quant_q8s32")("aS"[i,j], "vScale"[i])$              | 用每行 Vec scale 将 Acc 量化为 `q8s32` Tile。     |
-  | `tdequant.rows.f32`  | R       | $"aD"[i,j] = op("f32")("tS"[i,j]) times "vScale"[i]$                 | 用每行 Vec scale 将 Tile 反量化为 `f32` Acc。     |
+  | 指令                | 格式 | 操作                                                                 | 说明                                            |
+  | :-----------------: | :--: | -------------------------------------------------------------------- | ----------------------------------------------- |
+  | `mma.nt.zero`       | R    | $"cD"[m,n] = sum_k "tA"[m,k] times "tB"[n,k]$                        | `i8` 矩阵乘，写入 `i32` `cD` 并记录维度 $(M, N)$。|
+  | `mma.nt.acc`        | R    | $"cD"[m,n] += sum_k "tA"[m,k] times "tB"[n,k]$                       | `i8` 矩阵乘，累加到已初始化的 `cD`。            |
+  | `vmma.nt.zero`      | R    | $"cD"[0,n] = sum_k "tA"[r,k] times "tB"[n,k]$                        | Tile 行点积，写入 `cD` 并记录维度 $(1, N)$。    |
+  | `vmma.nt.acc`       | R    | $"cD"[0,n] += sum_k "tA"[r,k] times "tB"[n,k]$                       | Tile 行点积，累加到已初始化的 `cD`。            |
+  | `adrain`            | R    | $"aD"[i,j] = op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$   | 将 `cS` 反量化导出为 `f32` 写入 `Acc`。         |
+  | `adrain.add`        | R    | $"aD"[i,j] += op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$  | 将 `cS` 反量化导出为 `f32` 并累加到 `Acc`。     |
+  | `adrain.f32`        | R    | $"aD"[i,j] = op("f32")("cS"[i,j])$                                   | 将 `cS` 无 scale 转为 `f32` 导出至 `Acc`。      |
+  | `vdrain`            | R    | $"vD"[j] = op("f32")("cS"[0,j]) times op("decode_scalar")("xRow") times "vCol"[j]$ | 将 1 行 `cS` 反量化导出为 `f32` 写入 `Vec`。 |
+  | `vdrain.add`        | R    | $"vD"[j] += op("f32")("cS"[0,j]) times op("decode_scalar")("xRow") times "vCol"[j]$ | 将 1 行 `cS` 反量化导出为 `f32` 并累加到 `Vec`。 |
+  | `vdrain.f32`        | R    | $"vD"[j] = op("f32")("cS"[0,j])$                                     | 将 1 行 `cS` 无 scale 转为 `f32` 导出至 `Vec`。 |
+  | `aquant.rows.q8s32` | R    | $"tD"[i,j] = op("quant_q8s32")("aS"[i,j], "vScale"[i])$              | 按行将 Acc 量化为 `q8s32` Tile。                |
+  | `tdequant.rows.f32` | R    | $"aD"[i,j] = op("f32")("tS"[i,j]) times "vScale"[i]$                 | 按行将 Tile 反量化为 `f32` Acc。                |
 ]
 
 == 矩阵乘与点积（`MMA`）
 
-`MMA` 位于 `q = 10`、`major4 = 0000`，使用 R 格式。`fmt3[27:25] = 000` 选择 `i8` 输入，其余保留。
+`MMA` 位于 `q = 10`、`major4 = 0000`，使用 R 格式。`fmt3[27:25] = 000` 选择 `i8` 输入，其余保留；`funct3 = 100..111` 保留；`mma.nt.*` 指令的 `row5[21:17]` 须置 0。
 
 #rivet-encoding-figure(mma-schema, caption: [矩阵乘与点积格式 (MMA, R)])
 
 #manual-table(
-  columns: (0.9fr, 0.9fr, 3.5fr),
+  columns: (0.9fr, 0.9fr, 3.6fr),
   caption: [矩阵乘与点积操作数],
 )[
-  | 操作数     | 数据域  | 作用                                              |
-  | ---------- | ------- | ------------------------------------------------- |
-  | `tA`       | Tile    | MMA 的左操作数（`i8`），形状 $M times K$          |
-  | `tA[row]`  | Tile    | VMMA 的 Tile 行输入（`i8`），形状 $1 times K$     |
-  | `tB`       | Tile    | MMA 或 VMMA 的右操作数（`i8`），形状 $N times K$  |
-  | `cD`       | MatC  | 目的与累加逻辑寄存器 `c0..c3`（`4..7` 保留扩展）  |
+  | 操作数    | 寄存器类 | 作用                                             |
+  | --------- | -------- | ------------------------------------------------ |
+  | `tA`      | Tile     | `mma` 的左操作数（`i8`），形状 $M times K$       |
+  | `tA[row]` | Tile     | `vmma` 的 Tile 行输入（`i8`），形状 $1 times K$  |
+  | `tB`      | Tile     | `mma` 或 `vmma` 的右操作数（`i8`），形状 $N times K$ |
+  | `cD`      | MatC     | 目的矩阵累加器 `c0..c3`（`4..31` 为保留编码）    |
 ]
 
 #manual-table(
   columns: (1fr, 4fr),
-  caption: [矩阵乘与点积的数学形式],
+  caption: [矩阵乘与点积数学形式],
 )[
-  | 形式       | 运算                                         |
-  | ---------- | -------------------------------------------- |
-  | `mma.nt`   | $D_(i,j) = sum_(k=0)^(K-1) A_(i,k) B_(j,k)$  |
-  | `vmma.nt`  | $D_(0,j) = sum_(k=0)^(K-1) A_k B_(j,k)$      |
+  | 形式      | 运算                                        |
+  | --------- | ------------------------------------------- |
+  | `mma.nt`  | $D_(i,j) = sum_(k=0)^(K-1) A_(i,k) B_(j,k)$ |
+  | `vmma.nt` | $D_(0,j) = sum_(k=0)^(K-1) A_k B_(j,k)$     |
 ]
 
 #note[
-  矩阵乘 `nt` 形式计算 $A_(M times K) (B_(N times K))^top -> D_(M times N)$：右操作数 `tB` 以 $N times K$ 存放在 Tile 中，每一行对应一个输出通道的 $K$ 维权重向量。
+  `nt` 形式计算 $A_(M times K) (B_(N times K))^top -> D_(M times N)$：右操作数 `tB` 以 $N times K$ 存放在 Tile 中，每一行对应一个输出通道的 $K$ 维权重向量。
 ]
 
 === `mma.nt.zero` 和 `mma.nt.acc` <matrix-mma>
@@ -816,8 +830,7 @@ mma.nt.acc  cD, tA, tB
 
 要求 $op("cols")("tA") = op("cols")("tB") = K$，否则触发 `CFG_USAGE_ERR`。令 $M = op("rows")("tA")$、$N = op("rows")("tB")$。
 
-- `mma.nt.zero`：将 `cD` 置为 `valid = 1`，锁存 `rows(cD) = M`、`cols(cD) = N`，并覆写乘积结果。
-- `mma.nt.acc`：要求 `valid(cD) == 1` 且 `rows(cD) == M`、`cols(cD) == N`（否则触发 `CFG_USAGE_ERR`），将乘积按 32-bit 回绕（`wrap32`）累加到 `cD`。
+`mma.nt.zero` 将 `cD` 置为 `valid = 1`，记录维度 `rows(cD) = M`、`cols(cD) = N`，并覆盖写入乘积结果。`mma.nt.acc` 要求 `valid(cD) == 1` 且 `rows(cD) == M`、`cols(cD) == N`（否则触发 `CFG_USAGE_ERR`），将乘积按 32-bit 截断回绕（`wrap32`）累加至 `cD`。
 
 ```text
 for 0 <= i < M:
@@ -831,7 +844,9 @@ for 0 <= i < M:
             cD[i,j] ← wrap32(cD[i,j] + partial)
 ```
 
-`c0..c3` 相互独立，软件可对单个 `cD` 沿 $K$ 维连续累加，也可在多个 `c` 槽之间交错累加。
+#note[
+  `c0..c3` 相互独立，软件可对单个 `cD` 沿 $K$ 维连续累加，也可在多个 `MatC` 寄存器之间交错累加。
+]
 
 === `vmma.nt.zero` 和 `vmma.nt.acc` <matrix-vmma-nt>
 
@@ -840,10 +855,9 @@ vmma.nt.zero cD, tA[row], tB
 vmma.nt.acc  cD, tA[row], tB
 ```
 
-左操作数为 `tA` 的第 `row` 行（5-bit 立即数，要求 `row < rows(tA)`），且要求 $op("cols")("tA") = op("cols")("tB") = K$，令 $N = op("rows")("tB")$。
+左操作数为 `tA` 的第 `row` 行（5-bit 无符号立即数），要求 `row < rows(tA)` 且 $op("cols")("tA") = op("cols")("tB") = K$，否则触发 `CFG_USAGE_ERR`。令 $N = op("rows")("tB")$。
 
-- `vmma.nt.zero`：置 `valid(cD) = 1`，锁存 `rows(cD) = 1`、`cols(cD) = N`，写入第 0 行结果。
-- `vmma.nt.acc`：要求 `valid(cD) == 1` 且 `rows(cD) == 1`、`cols(cD) == N`，否则触发 `CFG_USAGE_ERR`。
+`vmma.nt.zero` 将 `cD` 置为 `valid = 1`，记录维度 `rows(cD) = 1`、`cols(cD) = N`，写入第 0 行结果。`vmma.nt.acc` 要求 `valid(cD) == 1` 且 `rows(cD) == 1`、`cols(cD) == N`，否则触发 `CFG_USAGE_ERR`。
 
 ```text
 for 0 <= j < N:
@@ -856,11 +870,7 @@ for 0 <= j < N:
         cD[0,j] ← wrap32(cD[0,j] + partial)
 ```
 
-== 累加器流出（`DRAIN`） <matrix-drain>
-
-`DRAIN` 位于 `q = 10`、`major4 = 0001`，使用 R 格式。它读取 `MatC` 寄存器 `cS`（`c0..c3`）中的 `i32` 累加结果，经反量化或无 scale 转换得到 `f32`，写入 `Acc`（`MV = 0`）或 `Vec`（`MV = 1`）。流出操作不改变 `cS` 的数据与有效状态。
-
-#rivet-encoding-figure(drain-schema, caption: [累加器流出格式 (DRAIN, R)])
+== 累加器导出（`DRAIN`） <matrix-drain>
 
 ```asm
 adrain      aD, cS, vRow, vCol
@@ -872,13 +882,17 @@ vdrain.add  vD, cS, xRow, vCol
 vdrain.f32  vD, cS
 ```
 
-形状与状态校验（不满足时触发 `CFG_USAGE_ERR`）：
+#rivet-encoding-figure(drain-schema, caption: [累加器导出格式 (DRAIN, R)])
+
+`DRAIN` 位于 `q = 10`、`major4 = 0001`，使用 R 格式。`MV[27]` 选择目标类为 `Acc`（`0`）或 `Vec`（`1`），`rsv2[26:25]` 与 `rsv3[21:19]` 须置 0，`cS2[18:17]` 指定源寄存器 `c0..c3`，`funct3 = 011..111` 保留。`adrain.f32` 与 `vdrain.f32` 的 `Row5` 与 `vCol5` 字段须置 0。
+
+`DRAIN` 指令读取 `cS` 中的 `i32` 累加结果，经反量化或无 scale 转换得到 `f32` 后写入 `Acc` 或 `Vec`；导出操作不改变 `cS` 的数据、`valid` 标志与维度。所有变体均须满足以下条件，否则触发 `CFG_USAGE_ERR`：
 - 均要求 `valid(cS) == 1`。
 - `adrain*`（`MV = 0`）：要求 `rows(aD) == rows(cS)`、`cols(aD) == cols(cS)`；`adrain` 与 `adrain.add` 还要求 `len(vRow) == rows(cS)`、`len(vCol) == cols(cS)`。
-- `vdrain*`（`MV = 1`）：要求 `rows(cS) == 1`、`len(vD) == cols(cS)`；`vdrain` 与 `vdrain.add` 还要求 `len(vCol) == cols(cS)`（行 scale 取 `x[xRow]` 低 32 bit `f32` 位模式）。
+- `vdrain*`（`MV = 1`）：要求 `rows(cS) == 1`、`len(vD) == cols(cS)`；`vdrain` 与 `vdrain.add` 还要求 `len(vCol) == cols(cS)`。
 
-`funct3 = 011..111` 保留，合法编码语义如下：
-- `adrain`（`funct3 = 000`）/ `adrain.add`（`funct3 = 001`）：先转 `f32`，依次乘 `vRow` 与 `vCol`（两次乘法分别 RNE 舍入）；`.add` 再按 `f32` RNE 累加至 `aD` 原值：
+合法 `funct3` 编码语义如下：
+- `adrain`（`000`）与 `adrain.add`（`001`）：先将 `cS[i,j]` 转为 `f32`，依次乘 `vRow[i]` 与 `vCol[j]`（两次乘法分别 RNE 舍入）；`.add` 再按 `f32` RNE 累加至 `aD[i,j]` 原值。
 
 ```text
 for 0 <= i < rows(aD):
@@ -891,9 +905,10 @@ for 0 <= i < rows(aD):
             aD[i,j] ← val
 ```
 
-- `vdrain`（`funct3 = 000`）/ `vdrain.add`（`funct3 = 001`）：行 scale 取 `sRow = decode_scalar(xRow)`，`.add` 将结果按 `f32` RNE 累加至 `vD` 原值：
+- `vdrain`（`000`）与 `vdrain.add`（`001`）：行 scale 取 `sRow = decode_scalar(xRow)`，其余与 `adrain` 相同，`.add` 将结果按 `f32` RNE 累加至 `vD[j]` 原值。
 
 ```text
+sRow ← decode_scalar(xRow)
 for 0 <= j < len(vD):
     t   ← round_f32(f32(cS[0,j]) × sRow)
     val ← round_f32(t × vCol[j])
@@ -903,13 +918,13 @@ for 0 <= j < len(vD):
         vD[j] ← val
 ```
 
-- `adrain.f32` / `vdrain.f32`（`funct3 = 010`）：无 scale 转为 `f32`（`round_f32(f32(cS[...]))`），编码中 `Row5 = 0`、`vCol5 = 0`。
+- `adrain.f32` 与 `vdrain.f32`（`010`）：无 scale 转为 `f32`（`round_f32(f32(cS[...]))`）并写入目的寄存器。
 
 #example[
-  跨 $K$ 分组量化时，交替使用 `c0`、`c1` 与 `adrain.add` 将各组反量化结果直接累加到同一 `f32` 目标寄存器 `a0`：
+  跨 $K$ 分组量化时，可交替使用 `c0`、`c1` 与 `adrain.add` 将各组反量化结果直接累加到同一 `f32` 目标寄存器 `a0`：
 
   ```asm
-  # Group 0 -> c0，覆写初始化 a0
+  # Group 0 -> c0，覆盖初始化 a0
   mma.nt.zero  c0, tA0, tB0
   mma.nt.acc   c0, tA1, tB1
   adrain       a0, c0, vRow0, vCol0
@@ -923,80 +938,32 @@ for 0 <= j < len(vD):
 
 == 矩阵量化与反量化（`QNT`） <quantization>
 
-`QNT` 位于 `q = 10`、`major4 = 0010`，使用 R 格式（`[21:17]` 必须为 0）。`qf3[27:25] = 000` 选择 `q8s32`，`funct3[24:22]` 选择量化（`000`）或反量化（`001`），其余编码保留。
-
-=== `QNT` 编码 <quantization-qnt>
-
-#rivet-encoding-figure(qnt-schema, caption: [量化与反量化格式 (QNT, R)])
-
-#manual-table(
-  columns: (0.6fr, 1.8fr, 0.8fr, 0.8fr, 0.9fr),
-  caption: [QNT 操作编码],
-)[
-  | `funct3`  | 指令                 | vScl5                    | S5    | D5    |
-  | --------- | -------------------- | ------------------------ | ----- | ----- |
-  | `000`     | `aquant.rows.q8s32`  | 行 scale（Vec `f32`）  | Acc   | Tile  |
-  | `001`     | `tdequant.rows.f32`  | 行 scale（Vec `f32`）  | Tile  | Acc   |
-]
-
-=== 语义定义 <quantization-quant>
-
 ```asm
 aquant.rows.q8s32 tD, aS, vScale
 tdequant.rows.f32 aD, tS, vScale
 ```
 
-`aquant.rows.q8s32` 将 `aS` 按 `f32` 解释，用每行 scale `vScale[i]` 量化为 `i8` 写入 `tD[i,:]`；`tdequant.rows.f32` 将 `tS` 按 `i8` 解释，按行反量化为 `f32` 写入 `aD[i,:]`。两者均要求目的与源有效行列数一致，且 `len(vScale) == rows(S)`（否则触发 `CFG_USAGE_ERR`）。
+#rivet-encoding-figure(qnt-schema, caption: [量化与反量化格式 (QNT, R)])
 
-`q8s32` 对第 $i$ 行的有效元素 $x_j$（令 $s = "vScale"[i]$）定义为：
+`QNT` 位于 `q = 10`、`major4 = 0010`，使用 R 格式，`rsv5[21:17]` 须置 0。`qf3[27:25] = 000` 选择 `q8s32`，`funct3[24:22]` 取 `000` 选择 `aquant.rows.q8s32`、取 `001` 选择 `tdequant.rows.f32`，其余编码保留。
 
-$ q_j = op("sat_rne")(op("div_f32")(x_j, s)) $
+`aquant.rows.q8s32` 将 `aS` 按 `f32` 解释，用每行 scale `vScale[i]` 量化为 `i8` 写入 `tD[i,:]`；`tdequant.rows.f32` 将 `tS` 按 `i8` 解释，按行反量化为 `f32` 写入 `aD[i,:]`。两者均要求目的与源有效行列数一致，且 `len(vScale) == rows(S)`，否则触发 `CFG_USAGE_ERR`。
 
-先按 IEEE 754 `f32` 除法（RNE 舍入）求商，再经 `sat_rne` 按 RNE 舍入到整数并饱和到 $[-127, 127]$：
-- 若商为 NaN（包括 $0 \/ 0$ 及任一输入为 NaN），$q_j = 0$；
-- 若商为 $plus.minus infinity$（例如非零有限数除以 $plus.minus 0$），按符号饱和到 $+127$ 或 $-127$。
+对第 $i$ 行的有效元素 $x_j = "aS"[i,j]$（令 $s = "vScale"[i]$），`q8s32` 量化函数定义如下：
 
-`tdequant.rows.f32` 计算（RNE 舍入）：
+$ op("quant_q8s32")(x_j, s) = op("sat_rne")(op("div_f32")(x_j, s)) $
 
-$ "aD"[i,j] = op("round")_("f32")(op("f32")("tS"[i,j]) times "vScale"[i]) $
+其中 `div_f32` 按 IEEE 754 `f32` 除法（RNE 舍入）求商，`sat_rne` 将商按 RNE 舍入到整数并饱和到 $[-127, 127]$：若商为 NaN（包括 $0 \/ 0$ 或任一输入为 NaN），结果为 `0`；若商为 $plus.minus infinity$（例如非零有限数除以 $plus.minus 0$），按符号饱和到 `+127` 或 `-127`。
+
+`tdequant.rows.f32` 按 RNE 舍入计算：
+
+$ "aD"[i,j] = op("round_f32")(op("f32")("tS"[i,j]) times "vScale"[i]) $
 
 = 逐元素运算、广播与掩码 <elementwise>
 
-本章定义 VPU 引擎（`q = 00`，`major4 = 0000..0100`）中的 `f32` 二元逐元素运算、向量广播、一元与近似特殊函数、融合乘加以及掩码填充指令。
-
-所有指令仅写入目的寄存器有效区域（由绑定的 `MC` 或 `VC` 决定），有效区域之外保持原值。同域操作数须有效形状一致，否则触发 `CFG_USAGE_ERR`。算术助记符中的 `.f32` 后缀默认省略（亦可显式书写）。通用 `f32` 舍入与 NaN 规则见 @numeric-rules。
+本章定义位于 `q = 00`、`major4 = 0000..0100` 的 `f32` 二元逐元素运算、向量广播、一元操作与近似特殊函数、融合乘加及掩码填充指令。同类操作数须具有相同的有效形状，否则触发 `CFG_USAGE_ERR`。`E_BIN`、`E_BCAST`、`E_UNARY` 与 `E_FMA` 助记符中的 `.f32` 后缀默认省略，亦可显式书写（如 `aadd.f32`、`vfmadd.f32`）。通用 `f32` 舍入与 NaN 规则见 @numeric-rules。
 
 == 二元逐元素运算（`E_BIN`） <elementwise-ops>
-
-`E_BIN` 位于 `q = 00`、`major4 = 0000`，使用 R 格式。`dom2` 取 `01`（Acc）或 `11`（Vec），`00`/`10` 保留；`BX` 选择第二源为同域寄存器（`0`）或 Scalar 寄存器（`1`，低 32 bit 按 `f32` 解释）；`rsv5[21:17]` 必须为 0。
-
-#rivet-encoding-figure(e-bin-schema, caption: [普通二元操作格式 (E_BIN, R)])
-
-下表列出 `E_BIN` 的 `funct3[24:22]` 编码。`E_BCAST` 复用其中 `000..010` 码点，`011..111` 保留。
-
-#manual-table(
-  columns: (1fr, 2fr),
-  caption: [二元操作编码 (E_BIN)],
-)[
-  | `funct3`    | `f32` 操作  |
-  | ----------- | ----------- |
-  | `000`       | `add`       |
-  | `001`       | `sub`       |
-  | `010`       | `mul`       |
-  | `011`       | `min`       |
-  | `100`       | `max`       |
-  | `101..111`  | 保留        |
-]
-
-#instruction-table(caption: [Acc / Vec 二元逐元素指令])[
-  | Instruction     | Format  | Operation               | Summary                   |
-  | :-------------: | :-----: | ----------------------- | ------------------------- |
-  | `{a,v}add{,x}`  | R       | D[p] = A[p] + B/xS      | 逐元素加法。              |
-  | `{a,v}sub{,x}`  | R       | D[p] = A[p] - B/xS      | 逐元素减法。              |
-  | `{a,v}mul{,x}`  | R       | D[p] = A[p] × B/xS      | 逐元素乘法。              |
-  | `{a,v}min{,x}`  | R       | D[p] = min(A[p], B/xS)  | 逐元素取小（`minNum`）。  |
-  | `{a,v}max{,x}`  | R       | D[p] = max(A[p], B/xS)  | 逐元素取大（`maxNum`）。  |
-]
 
 ```asm
 aop{.f32}   aD, aA, aB
@@ -1005,190 +972,151 @@ vop{.f32}   vD, vA, vB
 vopx{.f32}  vD, vA, xS
 ```
 
+#rivet-encoding-figure(e-bin-schema, caption: [二元逐元素运算格式 (E_BIN, R)])
+
+`E_BIN` 位于 `q = 00`、`major4 = 0000`，使用 R 格式。`dom2` 取 `01`（Acc）或 `11`（Vec），`00` 与 `10` 保留；`BX` 选择第二源为同类寄存器 `B`（`0`）或 Scalar 寄存器 `xS`（`1`，低 32 bit 按 `f32` 解释）；`funct3 = 101..111` 保留；`rsv5[21:17]` 须置 0。
+
+#instruction-table(caption: [Acc 与 Vec 二元逐元素指令])[
+  | 指令            | 格式 | 操作                    | 说明                    |
+  | :-------------: | :--: | ----------------------- | ----------------------- |
+  | `{a,v}add{,x}`  | R    | `D[p] = A[p] + B/s`     | 逐元素加法。            |
+  | `{a,v}sub{,x}`  | R    | `D[p] = A[p] - B/s`     | 逐元素减法。            |
+  | `{a,v}mul{,x}`  | R    | `D[p] = A[p] × B/s`     | 逐元素乘法。            |
+  | `{a,v}min{,x}`  | R    | `D[p] = min(A[p], B/s)` | 逐元素取小（`minNum`）。|
+  | `{a,v}max{,x}`  | R    | `D[p] = max(A[p], B/s)` | 逐元素取大（`maxNum`）。|
+]
+
+上表记号 `s` 表示 `decode_scalar(xS)`，各形式语义如下：
+
 ```text
-matrix:
+matrix (aop):
     for 0 <= i < rows(D):
         for 0 <= j < cols(D):
             D[i,j] ← op(A[i,j], B[i,j])
 
-vector:
+vector (vop):
     for 0 <= j < len(D):
         D[j] ← op(A[j], B[j])
 
 scalar (opx):
-    value ← decode_scalar(xS)
-    D[p]  ← op(A[p], value)
+    s ← decode_scalar(xS)
+    D[p] ← op(A[p], s)
 ```
 
 == 向量广播（`E_BCAST`） <elementwise-bcast>
 
-`E_BCAST` 位于 `q = 00`、`major4 = 0001`，使用 R 格式。`[27:26]` 与 `rsv5[21:17]` 必须为 0，`DIR` 选择按行（`0`）或按列（`1`），`funct3` 选择 `add`（`000`）、`sub`（`001`）或 `mul`（`010`），`011..111` 保留。
-
-目的 `aD` 与源 `aA` 均为 Acc 且有效形状相同，向量源 `vS` 为 Vec：`.byrow` 要求 `len(vS) == rows(aD)`，`.bycol` 要求 `len(vS) == cols(aD)`（不满足触发 `CFG_USAGE_ERR`）。
+```asm
+aopv.byrow{.f32} aD, aA, vS
+aopv.bycol{.f32} aD, aA, vS
+```
 
 #rivet-encoding-figure(e-bcast-schema, caption: [向量广播格式 (E_BCAST, R)])
 
-=== 按行广播
-
-```asm
-aopv.byrow aD, aA, vS
-```
+`E_BCAST` 位于 `q = 00`、`major4 = 0001`，使用 R 格式。`rsv2[27:26]` 与 `rsv5[21:17]` 须置 0，`DIR` 选择按行（`0`）或按列（`1`）广播，`funct3` 选择 `add`（`000`）、`sub`（`001`）或 `mul`（`010`），`011..111` 保留。目的 `aD` 与源 `aA` 须为有效形状相同的 `Acc` 寄存器，向量源 `vS` 为 `Vec` 寄存器：`.byrow` 要求 `len(vS) == rows(aD)`，`.bycol` 要求 `len(vS) == cols(aD)`，不满足触发 `CFG_USAGE_ERR`。
 
 #instruction-table(
-  columns: (1.2fr, 0.5fr, 2fr, 2fr),
-  caption: [向量按行广播指令],
+  columns: (1.2fr, 0.45fr, 2.0fr, 2.15fr),
+  caption: [向量广播指令],
 )[
-  | Instruction    | Format  | Operation               | Summary             |
-  | :------------: | :-----: | ----------------------- | ------------------- |
-  | `aaddv.byrow`  | R       | D[i,j] = A[i,j] + S[i]  | 向量按行广播加法。  |
-  | `asubv.byrow`  | R       | D[i,j] = A[i,j] - S[i]  | 向量按行广播减法。  |
-  | `amulv.byrow`  | R       | D[i,j] = A[i,j] × S[i]  | 向量按行广播乘法。  |
+  | 指令           | 格式 | 操作                    | 说明               |
+  | :------------: | :--: | ----------------------- | ------------------ |
+  | `aaddv.byrow`  | R    | `D[i,j] = A[i,j] + S[i]`| 向量按行广播加法。 |
+  | `asubv.byrow`  | R    | `D[i,j] = A[i,j] - S[i]`| 向量按行广播减法。 |
+  | `amulv.byrow`  | R    | `D[i,j] = A[i,j] × S[i]`| 向量按行广播乘法。 |
+  | `aaddv.bycol`  | R    | `D[i,j] = A[i,j] + S[j]`| 向量按列广播加法。 |
+  | `asubv.bycol`  | R    | `D[i,j] = A[i,j] - S[j]`| 向量按列广播减法。 |
+  | `amulv.bycol`  | R    | `D[i,j] = A[i,j] × S[j]`| 向量按列广播乘法。 |
 ]
 
 ```text
-for 0 <= i < rows(D):
-    for 0 <= j < cols(D):
-        D[i,j] ← op(A[i,j], S[i])
-```
+byrow:
+    for 0 <= i < rows(D):
+        for 0 <= j < cols(D):
+            D[i,j] ← op(A[i,j], S[i])
 
-=== 按列广播
-
-```asm
-aopv.bycol aD, aA, vS
-```
-
-#instruction-table(
-  columns: (1.2fr, 0.5fr, 2fr, 2fr),
-  caption: [向量按列广播指令],
-)[
-  | Instruction    | Format  | Operation               | Summary             |
-  | :------------: | :-----: | ----------------------- | ------------------- |
-  | `aaddv.bycol`  | R       | D[i,j] = A[i,j] + S[j]  | 向量按列广播加法。  |
-  | `asubv.bycol`  | R       | D[i,j] = A[i,j] - S[j]  | 向量按列广播减法。  |
-  | `amulv.bycol`  | R       | D[i,j] = A[i,j] × S[j]  | 向量按列广播乘法。  |
-]
-
-```text
-for 0 <= i < rows(D):
-    for 0 <= j < cols(D):
-        D[i,j] ← op(A[i,j], S[j])
+bycol:
+    for 0 <= i < rows(D):
+        for 0 <= j < cols(D):
+            D[i,j] ← op(A[i,j], S[j])
 ```
 
 == 一元操作与近似特殊函数（`E_UNARY`） <elementwise-approx>
 
-`E_UNARY` 位于 `q = 00`、`major4 = 0010`，使用 R 格式。`dom2` 取 `01`（Acc）或 `11`（Vec），`[25]` 与 `rsv10[21:12]` 必须为 0。`funct3` 依次编码 `000`（`abs`）、`001`（`neg`）、`010`（`exp2.approx`）、`011`（`rcp.approx`）、`100`（`rsqrt.approx`），`101..111` 保留。
+```asm
+{a,v}abs{.f32}           D, S
+{a,v}neg{.f32}           D, S
+{a,v}exp2.approx{.f32}   D, S
+{a,v}rcp.approx{.f32}    D, S
+{a,v}rsqrt.approx{.f32}  D, S
+```
 
 #rivet-encoding-figure(
   e-unary-schema,
   caption: [一元操作与特殊函数格式 (E_UNARY, R)],
 )
 
+`E_UNARY` 位于 `q = 00`、`major4 = 0010`，使用 R 格式。`dom2` 取 `01`（Acc）或 `11`（Vec），`00` 与 `10` 保留；`[25]` 与 `rsv10[21:12]` 须置 0；`funct3 = 101..111` 保留。
+
 #instruction-table(
-  columns: (1.3fr, 0.45fr, 2fr, 2fr),
+  columns: (1.6fr, 0.45fr, 2.0fr, 2.15fr),
   caption: [一元操作与近似特殊函数指令],
 )[
-  | Instruction          | Format  | Operation                  | Summary                       |
-  | :------------------: | :-----: | -------------------------- | ----------------------------- |
-  | `{a,v}abs`           | R       | D[p] = abs(S[p])           | 逐元素绝对值（清零符号位）。  |
-  | `{a,v}neg`           | R       | D[p] = -S[p]               | 逐元素取负（翻转符号位）。    |
-  | `{a,v}exp2.approx`   | R       | D[p] = exp2_approx(S[p])   | 逐元素计算 2 的幂。           |
-  | `{a,v}rcp.approx`    | R       | D[p] = rcp_approx(S[p])    | 逐元素计算倒数。              |
-  | `{a,v}rsqrt.approx`  | R       | D[p] = rsqrt_approx(S[p])  | 逐元素计算倒数平方根。        |
+  | 指令                 | 格式 | 操作                       | 说明                         |
+  | :------------------: | :--: | -------------------------- | ---------------------------- |
+  | `{a,v}abs`           | R    | `D[p] = abs(S[p])`         | 逐元素绝对值（清零符号位）。 |
+  | `{a,v}neg`           | R    | `D[p] = -S[p]`             | 逐元素取负（翻转符号位）。   |
+  | `{a,v}exp2.approx`   | R    | `D[p] = exp2_approx(S[p])` | 逐元素近似计算 $2^x$。       |
+  | `{a,v}rcp.approx`    | R    | `D[p] = rcp_approx(S[p])`  | 逐元素近似计算 $1 \/ x$。    |
+  | `{a,v}rsqrt.approx`  | R    | `D[p] = rsqrt_approx(S[p])`| 逐元素近似计算 $1 \/ sqrt(x)$。|
 ]
 
-```asm
-{a,v}abs            D, S
-{a,v}neg            D, S
-{a,v}exp2.approx    D, S
-{a,v}rcp.approx     D, S
-{a,v}rsqrt.approx   D, S
-```
+近似特殊函数数学定义为 $"exp2_approx"(x) = 2^x$、$"rcp_approx"(x) = 1 \/ x$ 与 $"rsqrt_approx"(x) = 1 \/ sqrt(x)$。当数学结果为有限非零正规数时，相对误差不超过 $2^(-10)$；不要求正确舍入，亦不要求不同实现间逐位一致，但同一实现上相同输入须产生相同结果。
 
-近似函数数学定义为 $"exp2_approx"(x) = 2^x$、$"rcp_approx"(x) = 1 \/ x$、$"rsqrt_approx"(x) = 1 \/ sqrt(x)$，遵循以下精度与边界规则：
-
-- *精度*：数学结果为有限非零值时，相对误差不超过 $2^(-10)$；不要求正确舍入，也不要求不同实现间逐位一致。
-- *确定性*：同一实现上，相同输入产生相同结果。
-- *非正规数*：实现可将非正规输入或结果冲刷为零（FTZ，保留符号）；数学结果为零或落入非正规范围时结果可为 $plus.minus 0$，相对误差界不适用。
-- *上溢*：`exp2_approx` 结果上溢时返回 $+infinity$。
-- *特殊值*：
+实现允许对近似特殊函数的非正规输入或结果执行保持符号置零（FTZ）；当数学结果为零或落入非正规数范围时，结果可为 $plus.minus 0$，上述相对误差界不适用。`exp2_approx` 结果上溢时返回 $+infinity$；各近似函数的特殊输入按表执行，表中 NaN 输出均采用标准安静 NaN（`0x7fc00000`）：
 
 #manual-table(
   columns: (0.9fr, 1fr, 1fr, 1fr),
   caption: [近似函数特殊值规则],
 )[
-  | 输入 `x`      | `exp2_approx`  | `rcp_approx`  | `rsqrt_approx`  |
-  | :-----------: | :------------: | :-----------: | :-------------: |
-  | NaN           | NaN            | NaN           | NaN             |
-  | $+infinity$   | $+infinity$    | $+0$          | $+0$            |
-  | $-infinity$   | $+0$           | $-0$          | NaN             |
-  | $+0$          | $1$            | $+infinity$   | $+infinity$     |
-  | $-0$          | $1$            | $-infinity$   | $-infinity$     |
-  | 有限 $x < 0$  | 按定义         | 按定义        | NaN             |
+  | 输入 `x`      | `exp2_approx` | `rcp_approx` | `rsqrt_approx` |
+  | :-----------: | :-----------: | :----------: | :------------: |
+  | NaN           | NaN           | NaN          | NaN            |
+  | $+infinity$   | $+infinity$   | $+0$         | $+0$           |
+  | $-infinity$   | $+0$          | $-0$         | NaN            |
+  | $+0$          | $1$           | $+infinity$  | $+infinity$    |
+  | $-0$          | $1$           | $-infinity$  | $-infinity$    |
+  | 有限 $x < 0$  | 按定义        | 按定义       | NaN            |
 ]
 
 == 融合乘加（`E_FMA`） <elementwise-fma>
 
-`E_FMA` 位于 `q = 00`、`major4 = 0011`，使用 R 格式。`dom2` 取 `01`（Acc）或 `11`（Vec），`[25]` 必须为 0，`funct3 = 000` 为 `fmadd`（`001..111` 保留），`C5[21:17]` 指定加数 `C`。
+```asm
+afmadd{.f32} aD, aA, aB, aC
+vfmadd{.f32} vD, vA, vB, vC
+```
 
 #rivet-encoding-figure(e-fma-schema, caption: [融合乘加格式 (E_FMA, R)])
 
+`E_FMA` 位于 `q = 00`、`major4 = 0011`，使用 R 格式。`dom2` 取 `01`（Acc）或 `11`（Vec），`00` 与 `10` 保留；`[25]` 须置 0；`funct3 = 000` 为 `fmadd`（`001..111` 保留）；`C5[21:17]` 指定加数 `C`。
+
 #instruction-table(
-  columns: (1fr, 0.5fr, 2fr, 2fr),
+  columns: (0.95fr, 0.45fr, 2.05fr, 2.65fr),
   caption: [融合乘加指令],
 )[
-  | Instruction   | Format  | Operation                     | Summary                                      |
-  | :-----------: | :-----: | ----------------------------- | -------------------------------------------- |
-  | `{a,v}fmadd`  | R       | D[p] = fma(A[p], B[p], C[p])  | Acc / Vec 融合乘加，单次 `f32` RNE 舍入。  |
+  | 指令          | 格式 | 操作                         | 说明                                    |
+  | :-----------: | :--: | ---------------------------- | --------------------------------------- |
+  | `{a,v}fmadd`  | R    | `D[p] = fma(A[p], B[p], C[p])`| Acc 或 Vec 融合乘加，单次 `f32` RNE 舍入。|
 ]
-
-```asm
-afmadd aD, aA, aB, aC
-vfmadd vD, vA, vB, vC
-```
 
 数学定义为单次融合舍入：
 
-$ D_p = op("round")_("f32")(A_p B_p + C_p) $
+$ D_p = op("round_f32")(A_p B_p + C_p) $
 
-#warning[
-  `fma(A, B, C)` 与先 `mul(A, B)` 再 `add(..., C)` 不保证数值等价，编译器不得自动将分离的乘加合并为 `fmadd`。
+#note[
+  `fma(A, B, C)` 仅执行单次舍入，与先 `mul(A, B)` 再 `add(..., C)` 在数值上不等价，软件在需要严格逐位复现时须注意区分。
 ]
 
 == 掩码填充（`E_MASK`） <elementwise-mask>
-
-`E_MASK` 位于 `q = 00`、`major4 = 0100`，使用 R 格式。`[25]` 必须为 0，`funct3 = 000` 为尾部掩码（Acc / Vec），`001` 与 `010` 分别为下三角和上三角掩码（仅 Acc），`011..111` 保留。`xBound5[21:17]` 指定边界 Scalar 寄存器，`fill5[16:12]` 选择 `f32` 填充常量。
-
-#rivet-encoding-figure(e-mask-schema, caption: [掩码填充格式 (E_MASK, R)])
-
-#instruction-table(
-  columns: (1fr, 0.5fr, 2fr, 2fr),
-  caption: [掩码指令],
-)[
-  | Instruction   | Format  | Operation                                          | Summary                                                    |
-  | :-----------: | :-----: | -------------------------------------------------- | ---------------------------------------------------------- |
-  | `amask.tail`  | R       | D[i,j] = (i < nRows && j < nCols) ? S[i,j] : fill  | 保留行列坐标小于 `xBounds` 中 `nRows`、`nCols` 的源元素。  |
-  | `amask.tril`  | R       | D[i,j] = (j - i <= xDelta) ? S[i,j] : fill         | 保留满足 $j - i <= "xDelta"$ 的源元素。                    |
-  | `amask.triu`  | R       | D[i,j] = (j - i >= xDelta) ? S[i,j] : fill         | 保留满足 $j - i >= "xDelta"$ 的源元素。                    |
-  | `vmask.tail`  | R       | D[j] = (j < xLen) ? S[j] : fill                    | 保留 lane 索引小于 `xLen` 的源元素。                       |
-]
-
-#manual-table(
-  columns: (1fr, 2fr),
-  caption: [fill5 常量码表],
-)[
-  | `fill5`         | `f32` 常量   |
-  | --------------- | ------------ |
-  | `00000`         | `+0.0`       |
-  | `00001`         | `+1.0`       |
-  | `00010`         | `-1.0`       |
-  | `00011`         | `+2.0`       |
-  | `00100`         | `-2.0`       |
-  | `00101`         | `+0.5`       |
-  | `00110`         | `-0.5`       |
-  | `00111`         | $+infinity$  |
-  | `01000`         | $-infinity$  |
-  | `01001..11111`  | 保留         |
-]
 
 ```asm
 amask.tail  aD, aS, xBounds, fill
@@ -1197,30 +1125,50 @@ amask.triu  aD, aS, xDelta,  fill
 vmask.tail  vD, vS, xLen,    fill
 ```
 
-边界操作数解释规则：
-- `amask.tail`：`x[xBounds]` 低 32 位为无符号 `u32` 行数 `nRows`，高 32 位为无符号 `u32` 列数 `nCols`。
-- `vmask.tail`：`x[xLen]` 按无符号 64-bit 整数（`u64`）解释。
-- `amask.tril` / `amask.triu`：`x[xDelta]` 按有符号 64-bit 整数（`s64`）解释。
+#rivet-encoding-figure(e-mask-schema, caption: [掩码填充格式 (E_MASK, R)])
 
-所有掩码指令在目的有效区域内执行 `D[p] ← keep(p) ? S[p] : fill`：
+`E_MASK` 位于 `q = 00`、`major4 = 0100`，使用 R 格式。`dom2` 取 `01`（Acc）或 `11`（Vec），`00` 与 `10` 保留；`[25]` 须置 0；`funct3 = 000` 为尾部掩码（Acc 与 Vec），`001` 与 `010` 分别为下三角与上三角掩码（仅 Acc 合法，`dom2 != 01` 时触发 `ILLEGAL_INST`），`011..111` 保留；`xBound5[21:17]` 指定边界 Scalar 寄存器，`fill5[16:12]` 选择 `f32` 填充常量。
 
-#manual-table(
-  columns: (1.4fr, 3fr),
-  inset: 3.5pt,
-  caption: [掩码保留条件],
+#instruction-table(
+  columns: (1.05fr, 0.45fr, 2.35fr, 2.65fr),
+  caption: [掩码指令],
 )[
-  | 指令          | `keep`                    |
-  | ------------- | ------------------------- |
-  | `amask.tail`  | `i < nRows && j < nCols`  |
-  | `amask.tril`  | `j - i <= xDelta`         |
-  | `amask.triu`  | `j - i >= xDelta`         |
-  | `vmask.tail`  | `j < xLen`                |
+  | 指令         | 格式 | 操作                                                | 说明                                             |
+  | :----------: | :--: | --------------------------------------------------- | ------------------------------------------------ |
+  | `amask.tail` | R    | `D[i,j] = (i < nRows && j < nCols) ? S[i,j] : fill` | 保留行列坐标分别小于 `nRows`、`nCols` 的源元素。 |
+  | `amask.tril` | R    | `D[i,j] = (j - i <= xDelta) ? S[i,j] : fill`        | 保留满足 $j - i <= x["xDelta"]$ 的源元素。       |
+  | `amask.triu` | R    | `D[i,j] = (j - i >= xDelta) ? S[i,j] : fill`        | 保留满足 $j - i >= x["xDelta"]$ 的源元素。       |
+  | `vmask.tail` | R    | `D[j] = (j < xLen) ? S[j] : fill`                   | 保留索引小于 `x[xLen]` 的源元素。                |
 ]
 
-三角掩码在边界相等时保留元素：例如 `xDelta = 0` 时 `tril` 保留主对角线及其下方元素，`triu` 保留主对角线及其上方元素。
+边界操作数解释规则如下：
+- `amask.tail`：`x[xBounds]` 低 32 位为无符号 32-bit 行数 `nRows`，高 32 位为无符号 32-bit 列数 `nCols`。
+- `vmask.tail`：`x[xLen]` 按无符号 64-bit 整数（`u64`）解释。
+- `amask.tril` 与 `amask.triu`：`x[xDelta]` 按有符号 64-bit 整数（`s64`）解释；边界相等时保留元素（例如 `xDelta = 0` 时 `tril` 保留主对角线及其下方元素，`triu` 保留主对角线及其上方元素）。
+
+`fill5[16:12]` 编码与汇编常量记号如下：
+
+#manual-table(
+  columns: (1fr, 1.3fr, 1.3fr),
+  inset: 3.5pt,
+  caption: [fill5 填充常量编码],
+)[
+  | `fill5`        | `f32` 常量  | 汇编写法 |
+  | -------------- | ----------- | -------- |
+  | `00000`        | `+0.0`      | `+0.0`   |
+  | `00001`        | `+1.0`      | `+1.0`   |
+  | `00010`        | `-1.0`      | `-1.0`   |
+  | `00011`        | `+2.0`      | `+2.0`   |
+  | `00100`        | `-2.0`      | `-2.0`   |
+  | `00101`        | `+0.5`      | `+0.5`   |
+  | `00110`        | `-0.5`      | `-0.5`   |
+  | `00111`        | $+infinity$ | `+inf`   |
+  | `01000`        | $-infinity$ | `-inf`   |
+  | `01001..11111` | 保留        | —        |
+]
 
 #example[
-  *Attention score 因果掩码与 Vec Softmax 后处理*：
+  以下示例演示 Attention score 的因果掩码与 `Vec` 上的 Softmax 后处理：
 
   ```asm
   # 因果掩码：保留 j - i <= xDelta，其余填 -inf
@@ -1235,42 +1183,28 @@ vmask.tail  vD, vS, xLen,    fill
   ```
 ]
 
-= 规约 <reduction>
+= 归约 <reduction>
 
-本章定义 VPU 规约指令族 `E_RED`（`q = 00`、`major4 = 0101`，R 格式），包含 Acc 按行规约和 Vec 向量规约。
+本章定义归约指令族 `E_RED`（`q = 00`、`major4 = 0101`，R 格式），包含 `Acc` 按行归约与 `Vec` 向量归约。行归约为每行产生一个结果写入 `Vec`；向量归约将单值结果广播至目的 `Vec` 的全部有效 lane。
 
-== 规约指令格式
-
-行规约为每行产生一个结果写入 Vec；向量规约将单值结果广播到目的 Vec 的全部有效 lane。两类规约均支持 `sum`、`max`、`sumsq` 和 `argmax`，行规约另支持 `absmax`。
-
-#instruction-table(caption: [规约指令])[
-  | Instruction            | Format  | Operation                                                           | Summary                                          |
-  | :--------------------: | :-----: | ------------------------------------------------------------------- | ------------------------------------------------ |
-  | `areduce.rows.sum`     | R       | $"vD"[i] = sum_j "aS"[i,j]$                                         | 将 Acc 按行求和到 Vec。                        |
-  | `areduce.rows.max`     | R       | $"vD"[i] = max_j "aS"[i,j]$                                         | 将 Acc 按行取最大到 Vec。                      |
-  | `areduce.rows.sumsq`   | R       | $"vD"[i] = sum_j "aS"[i,j]^2$                                       | 将 Acc 每行有效元素的平方和写入 Vec。          |
-  | `areduce.rows.absmax`  | R       | $"vD"[i] = max_j abs("aS"[i,j])$                                    | 将 Acc 每行有效元素的绝对值最大写入 Vec。      |
-  | `areduce.rows.argmax`  | R       | $"vIdx"[i] = "best_index"$ #linebreak() $"vVal"[i] = "best_value"$  | 将每行最大值的索引与值分别写入两个 Vec。       |
-  | `vreduce.sum`          | R       | $"vD"[j] = sum_k "vS"[k]$                                           | 将 `f32` Vec 有效 lane 求和，广播到 Vec。    |
-  | `vreduce.max`          | R       | $"vD"[j] = max_k "vS"[k]$                                           | 将 `f32` Vec 有效 lane 取最大，广播到 Vec。  |
-  | `vreduce.sumsq`        | R       | $"vD"[j] = sum_k "vS"[k]^2$                                         | 将 `f32` Vec 有效 lane 平方和，广播到 Vec。  |
-  | `vreduce.argmax`       | R       | $"vIdx"[j] = "best_index"$ #linebreak() $"vVal"[j] = "best_value"$  | 将最大值的逻辑索引与值分别广播到两个 Vec。     |
+#instruction-table(
+  columns: (1.45fr, 0.45fr, 2.2fr, 2.55fr),
+  caption: [归约指令],
+)[
+  | 指令                  | 格式 | 操作                                                                 | 说明                                     |
+  | :-------------------: | :--: | -------------------------------------------------------------------- | ---------------------------------------- |
+  | `areduce.rows.sum`    | R    | $"vD"[i] = sum_j "aS"[i,j]$                                          | 将 Acc 按行求和写入 Vec。                |
+  | `areduce.rows.max`    | R    | $"vD"[i] = max_j "aS"[i,j]$                                          | 将 Acc 按行取最大写入 Vec。              |
+  | `areduce.rows.sumsq`  | R    | $"vD"[i] = sum_j "aS"[i,j]^2$                                        | 将 Acc 每行有效元素的平方和写入 Vec。    |
+  | `areduce.rows.absmax` | R    | $"vD"[i] = max_j abs("aS"[i,j])$                                     | 将 Acc 每行有效元素的绝对值最大写入 Vec。|
+  | `areduce.rows.argmax` | R    | $"vIdx"[i] = "best_index"$ #linebreak() $"vVal"[i] = "best_value"$   | 将每行最大值的索引与值分别写入两个 Vec。 |
+  | `vreduce.sum`         | R    | $"vD"[j] = sum_k "vS"[k]$                                            | 将 `f32` Vec 有效 lane 求和并广播。      |
+  | `vreduce.max`         | R    | $"vD"[j] = max_k "vS"[k]$                                            | 将 `f32` Vec 有效 lane 取最大并广播。    |
+  | `vreduce.sumsq`       | R    | $"vD"[j] = sum_k "vS"[k]^2$                                          | 将 `f32` Vec 有效 lane 平方和并广播。    |
+  | `vreduce.argmax`      | R    | $"vIdx"[j] = "best_index"$ #linebreak() $"vVal"[j] = "best_value"$   | 将最大值的索引与值分别广播至两个 Vec。   |
 ]
 
-`E_RED` 的 `sel3 = {dom2, 0}`：`dom2 = 01` 选择 Acc 行规约，`11` 选择 Vec 向量规约，`00`/`10` 保留。`funct3` 为 `000`（`sum`）、`001`（`max`）、`010`（`sumsq`）、`011`（`argmax`）或 `100`（`absmax`，仅 Acc），`101..111` 保留。`[21:17]` 必须为 0。
-
-单目的规约将 `vVal5[16:12]` 置 0，以 `D5[6:2]` 指定结果寄存器：
-
-#rivet-encoding-figure(e-red-schema, caption: [单目的规约格式 (E_RED, R)])
-
-`areduce.rows.argmax` 与 `vreduce.argmax` 以 `vVal5[16:12]` 指定 `f32` 值目的，以 `vIdx5[6:2]` 指定 `u32` 索引目的（两个目的均为 Vec；`vIdx == vVal` 为保留编码，触发 `ILLEGAL_INST`）：
-
-#rivet-encoding-figure(
-  e-red-argmax-schema,
-  caption: [argmax 规约格式 (E_RED, R)],
-)
-
-== 矩阵按行规约 <reduce-areduce>
+== 矩阵按行归约 <reduce-areduce>
 
 ```asm
 areduce.rows.sum    vD, aS
@@ -1279,7 +1213,11 @@ areduce.rows.sumsq  vD, aS
 areduce.rows.absmax vD, aS
 ```
 
-令源 `aS` 有效形状为 $R = op("rows")("aS")$、$C = op("cols")("aS")$，要求 $op("len")("vD") = R$（否则触发 `CFG_USAGE_ERR`）。各行按固定的相邻二叉树 `tree_reduce` 规约：
+#rivet-encoding-figure(e-red-schema, caption: [单目的归约格式 (E_RED, R)])
+
+`E_RED` 位于 `q = 00`、`major4 = 0101`，使用 R 格式，编码规则为 @reduce-areduce、@reduce-vreduce 与 @reduce-argmax 共用：`sel3 = {dom2, 0}`（`[25]` 须置 0），`dom2 = 01` 选择 `Acc` 行归约、`11` 选择 `Vec` 向量归约，`00` 与 `10` 保留；`rsv5[21:17]` 须置 0；`funct3` 为 `000`（`sum`）、`001`（`max`）、`010`（`sumsq`）、`011`（`argmax`）或 `100`（`absmax`，仅 `dom2 = 01` 合法），`101..111` 保留。单目的归约（`funct3 != 011`）的 `vVal5[16:12]` 须置 0。
+
+令源 `aS` 有效形状为 $R = op("rows")("aS")$、$C = op("cols")("aS")$，`areduce.rows.*` 要求 $op("len")("vD") = R$，否则触发 `CFG_USAGE_ERR`。各行按固定的相邻二叉树 `tree_reduce` 归约（每层从左到右合并相邻节点；节点数为奇数时，最右节点直接进入下一层）：
 
 ```text
 tree_reduce(nodes, pair_op):
@@ -1294,28 +1232,26 @@ tree_reduce(nodes, pair_op):
     return level[0]
 ```
 
-每层从左到右合并相邻节点；节点数为奇数时，最右节点直接进入下一层。
-
 #manual-table(
   columns: (1.2fr, 3fr),
   inset: 3.5pt,
-  caption: [行规约操作],
+  caption: [行归约操作],
 )[
-  | 指令                   | 规约表达式                                        |
-  | ---------------------- | ------------------------------------------------- |
-  | `areduce.rows.sum`     | `tree_reduce(row, add_f32_rne)`                   |
-  | `areduce.rows.max`     | `tree_reduce(row, pair_max)`                      |
-  | `areduce.rows.sumsq`   | `tree_reduce([round_f32(x_j^2)]_j, add_f32_rne)`  |
-  | `areduce.rows.absmax`  | `tree_reduce([absmax_leaf(x_j)]_j, pair_max)`     |
+  | 指令                  | 归约表达式                                       |
+  | --------------------- | ------------------------------------------------ |
+  | `areduce.rows.sum`    | `tree_reduce(row, add_f32_rne)`                  |
+  | `areduce.rows.max`    | `tree_reduce(row, pair_max)`                     |
+  | `areduce.rows.sumsq`  | `tree_reduce([round_f32(x_j^2)]_j, add_f32_rne)` |
+  | `areduce.rows.absmax` | `tree_reduce([absmax_leaf(x_j)]_j, pair_max)`    |
 ]
 
 `pair_max` 取两数较大者；单侧为 NaN 返回另一侧，两侧均为 NaN 返回左侧；相等时 `+0` 与 `-0` 取 `+0`，其余相等值取左侧。`absmax_leaf(x)` 将 NaN 视为 `+0`，其余值取绝对值。
 
 #note[
-  `absmax` 仅定义行规约形式，把取绝对值与“NaN 视为 `+0`”融合进规约树，用于为 `aquant.rows.q8s32` 计算每行 scale。
+  `absmax` 仅定义行归约形式，把取绝对值与“NaN 视为 `+0`”融合进归约树，用于为 `aquant.rows.q8s32` 计算每行 scale。
 ]
 
-== 向量规约 <reduce-vreduce>
+== 向量归约 <reduce-vreduce>
 
 ```asm
 vreduce.sum   vD, vS
@@ -1323,32 +1259,37 @@ vreduce.max   vD, vS
 vreduce.sumsq vD, vS
 ```
 
-`vreduce` 对 `vS[0..len(vS)-1]` 执行 `tree_reduce`，再将标量结果写入 `vD` 的每个有效 lane：
+`vreduce` 对 `vS[0..len(vS)-1]` 执行 `tree_reduce`，再将标量结果写入 `vD` 的每个有效 lane（编码见 @reduce-areduce）：
 
 #manual-table(
   columns: (1fr, 3fr),
   inset: 3.5pt,
-  caption: [向量规约操作],
+  caption: [向量归约操作],
 )[
-  | 指令             | 规约表达式                                        |
-  | ---------------- | ------------------------------------------------- |
-  | `vreduce.sum`    | `tree_reduce(vS, add_f32_rne)`                    |
-  | `vreduce.max`    | `tree_reduce(vS, pair_max)`                       |
-  | `vreduce.sumsq`  | `tree_reduce([round_f32(vS[j]^2)], add_f32_rne)`  |
+  | 指令            | 归约表达式                                       |
+  | --------------- | ------------------------------------------------ |
+  | `vreduce.sum`   | `tree_reduce(vS, add_f32_rne)`                   |
+  | `vreduce.max`   | `tree_reduce(vS, pair_max)`                      |
+  | `vreduce.sumsq` | `tree_reduce([round_f32(vS[j]^2)], add_f32_rne)` |
 ]
 
-== 最大值与索引规约 <reduce-argmax>
+== 最大值与索引归约 <reduce-argmax>
 
 ```asm
 areduce.rows.argmax vIdx, vVal, aS
 vreduce.argmax      vIdx, vVal, vS
 ```
 
-两条指令均从 `f32` 源数据中找出最大值，将逻辑索引以 `u32` 写入 `vIdx`，将数值以 `f32` 写入 `vVal`。目的寄存器不得同号（`vIdx == vVal` 触发 `ILLEGAL_INST`）。
+#rivet-encoding-figure(
+  e-red-argmax-schema,
+  caption: [argmax 归约格式 (E_RED, R)],
+)
+
+两条指令从 `f32` 源数据中找出最大值，将逻辑索引以 `u32` 写入 `vIdx`（`vIdx5[6:2]`），将数值以 `f32` 写入 `vVal`（`vVal5[16:12]`）。两个目的寄存器均为 `Vec`，且不得同号（`vIdx == vVal` 属于保留编码，触发 `ILLEGAL_INST`）。
 
 `argmax_tree` 沿用 @reduce-areduce 的相邻二叉树，节点携带 `(index, value)`：两候选均为数值时取较大者，相等（含 `+0` 与 `-0`）时取较小索引；单侧为 NaN 取另一侧，两侧均为 NaN 保留左侧（全 NaN 时返回索引 0 与首个元素的 NaN 位模式）。
 
-`areduce.rows.argmax` 要求 `len(vIdx) == rows(aS)` 且 `len(vVal) == rows(aS)`：
+`areduce.rows.argmax` 要求 `len(vIdx) == rows(aS)` 且 `len(vVal) == rows(aS)`，否则触发 `CFG_USAGE_ERR`：
 
 ```text
 for 0 <= i < rows(aS):
@@ -1367,22 +1308,22 @@ for 0 <= j < len(vVal):
     vVal[j] ← best_value
 ```
 
-== 规约的 NaN 规则
+== 归约的 NaN 规则
 
 #manual-table(
-  caption: [规约的 NaN 规则],
+  caption: [归约的 NaN 规则],
 )[
-  | 规约                   | 有数值和 NaN                  | 全部为 NaN          | 说明                                |
-  | ---------------------- | ----------------------------- | ------------------- | ----------------------------------- |
-  | `sum` / `sumsq`        | 结果为 NaN                    | 结果为 NaN          | NaN 沿加法树传播。                  |
-  | `max`                  | 忽略 NaN，得到数值结果        | 结果为 NaN          | 单侧为 NaN 时返回另一侧。           |
-  | `absmax`               | NaN 视为 `+0`                 | 结果为 `+0`         | 用于量化 scale。                    |
-  | `areduce.rows.argmax`  | 忽略 NaN，取最大数值及其索引  | 索引为 0，值为 NaN  | 数值并列时取较小索引。              |
-  | `vreduce.argmax`       | 忽略 NaN，取最大数值及其索引  | 索引为 0，值为 NaN  | 索引与值分别广播；并列取较小索引。  |
+  | 归约                  | 有数值和 NaN                 | 全部为 NaN         | 说明                              |
+  | --------------------- | ---------------------------- | ------------------ | --------------------------------- |
+  | `sum` / `sumsq`       | 结果为 NaN                   | 结果为 NaN         | NaN 沿加法树传播                  |
+  | `max`                 | 忽略 NaN，得到数值结果       | 结果为 NaN         | 单侧为 NaN 时返回另一侧           |
+  | `absmax`              | NaN 视为 `+0`                | 结果为 `+0`        | 用于量化 scale                    |
+  | `areduce.rows.argmax` | 忽略 NaN，取最大数值及其索引 | 索引为 0，值为 NaN | 数值并列时取较小索引              |
+  | `vreduce.argmax`      | 忽略 NaN，取最大数值及其索引 | 索引为 0，值为 NaN | 索引与值分别广播；并列取较小索引  |
 ]
 
 #example[
-  *RMSNorm 行规约*：设每行有 $N$ 个有效元素，`xInvN` 和 `xEps` 低 32 位分别保存 $1 / N$ 和 $epsilon$ 的 `f32` 位模式：
+  以下示例演示 RMSNorm 行归约（设每行有 $N$ 个有效元素，`xInvN` 和 `xEps` 低 32 位分别保存 $1 / N$ 和 $epsilon$ 的 `f32` 位模式）：
 
   ```asm
   areduce.rows.sumsq vSumSq, aX
@@ -1408,7 +1349,7 @@ for 0 <= j < len(vVal):
   columns: (1fr, 0.5fr, 2.2fr, 0.8fr),
   caption: [同步与配置指令清单],
 )[
-  | Instruction   | Format  | Encoding                                   | Section       |
+  | 指令          | 格式    | 编码                                       | 章节          |
   | :-----------: | :-----: | :----------------------------------------- | :------------ |
   | `fence.mem`   | Z       | `0111 000 000 00000 00000 00000 00000 10`  | @scalar-sync  |
   | `fence.all`   | Z       | `0111 000 001 00000 00000 00000 00000 10`  | @scalar-sync  |
@@ -1428,7 +1369,7 @@ for 0 <= j < len(vVal):
 == 地址与访存
 
 #instruction-index(caption: [地址与访存指令清单])[
-  | Instruction     | Format  | Encoding                                   | Section      |
+  | 指令            | 格式    | 编码                                       | 章节         |
   | :-------------: | :-----: | :----------------------------------------- | :----------- |
   | `tload`         | M       | #operand-bits("0000 000 000 ?????????? ????? ????? 01", "uimm10", "xBase", "tD")   | @mem-block   |
   | `tstore`        | M       | #operand-bits("0000 000 001 ?????????? ????? ????? 01", "uimm10", "xBase", "tS")   | @mem-block   |
@@ -1443,7 +1384,7 @@ for 0 <= j < len(vVal):
 == 填充与搬运
 
 #instruction-index(caption: [填充与搬运指令清单])[
-  | Instruction     | Format  | Encoding                                   | Section        |
+  | 指令            | 格式    | 编码                                       | 章节           |
   | :-------------: | :-----: | :----------------------------------------- | :------------- |
   | `afill`         | I       | #operand-bits("0001 01 000 ???????????????? ????? 01", "imm16", "aD")    | @fill-instr    |
   | `vfill`         | I       | #operand-bits("0001 11 000 ???????????????? ????? 01", "imm16", "vD")    | @fill-instr    |
@@ -1457,10 +1398,10 @@ for 0 <= j < len(vVal):
   | `vbroadcast`    | R       | #operand-bits("0011 00? 011 00000 ????? ????? ????? 01", "IS", "lane", "vS", "vD")  | @lane-move     |
 ]
 
-== 矩阵乘、流出与量化
+== 矩阵乘、导出与量化
 
-#instruction-index(caption: [矩阵乘、流出与量化指令清单])[
-  | Instruction          | Format  | Encoding                                   | Section              |
+#instruction-index(caption: [矩阵乘、导出与量化指令清单])[
+  | 指令                 | 格式    | 编码                                       | 章节                 |
   | :------------------: | :-----: | :----------------------------------------- | :------------------- |
   | `mma.nt.zero`        | R       | #operand-bits("0000 000 000 00000 ????? ????? ????? 10", "tB", "tA", "cD")  | @matrix-mma          |
   | `mma.nt.acc`         | R       | #operand-bits("0000 000 001 00000 ????? ????? ????? 10", "tB", "tA", "cD")  | @matrix-mma          |
@@ -1472,14 +1413,14 @@ for 0 <= j < len(vVal):
   | `vdrain`             | R       | #operand-bits("0001 100 000 000?? ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain        |
   | `vdrain.add`         | R       | #operand-bits("0001 100 001 000?? ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain        |
   | `vdrain.f32`         | R       | #operand-bits("0001 100 010 000?? 00000 00000 ????? 10", "cS", "vD")  | @matrix-drain        |
-  | `aquant.rows.q8s32`  | R       | #operand-bits("0010 000 000 00000 ????? ????? ????? 10", "vScale", "aS", "tD")  | @quantization-quant  |
-  | `tdequant.rows.f32`  | R       | #operand-bits("0010 000 001 00000 ????? ????? ????? 10", "vScale", "tS", "aD")  | @quantization-quant  |
+  | `aquant.rows.q8s32`  | R       | #operand-bits("0010 000 000 00000 ????? ????? ????? 10", "vScale", "aS", "tD")  | @quantization        |
+  | `tdequant.rows.f32`  | R       | #operand-bits("0010 000 001 00000 ????? ????? ????? 10", "vScale", "tS", "aD")  | @quantization        |
 ]
 
 == 逐元素运算、广播与掩码
 
 #instruction-index(caption: [Acc 二元逐元素指令清单])[
-  | Instruction  | Format  | Encoding                                  | Section           |
+  | 指令         | 格式    | 编码                                      | 章节              |
   | :----------: | :-----: | :----------------------------------------- | :---------------- |
   | `aadd`       | R       | #operand-bits("0000 010 000 00000 ????? ????? ????? 00", "aB", "aA", "aD")  | @elementwise-ops  |
   | `aaddx`      | R       | #operand-bits("0000 011 000 00000 ????? ????? ????? 00", "xS", "aA", "aD")  | @elementwise-ops  |
@@ -1494,7 +1435,7 @@ for 0 <= j < len(vVal):
 ]
 
 #instruction-index(caption: [Vec 二元逐元素指令清单])[
-  | Instruction  | Format  | Encoding                                   | Section           |
+  | 指令         | 格式    | 编码                                       | 章节              |
   | :----------: | :-----: | :----------------------------------------- | :---------------- |
   | `vadd`       | R       | #operand-bits("0000 110 000 00000 ????? ????? ????? 00", "vB", "vA", "vD")  | @elementwise-ops  |
   | `vaddx`      | R       | #operand-bits("0000 111 000 00000 ????? ????? ????? 00", "xS", "vA", "vD")  | @elementwise-ops  |
@@ -1509,7 +1450,7 @@ for 0 <= j < len(vVal):
 ]
 
 #instruction-index(caption: [向量广播指令清单])[
-  | Instruction    | Format  | Encoding                                   | Section             |
+  | 指令           | 格式    | 编码                                       | 章节                |
   | :------------: | :-----: | :----------------------------------------- | :------------------ |
   | `aaddv.byrow`  | R       | #operand-bits("0001 000 000 00000 ????? ????? ????? 00", "vS", "aA", "aD")  | @elementwise-bcast  |
   | `asubv.byrow`  | R       | #operand-bits("0001 000 001 00000 ????? ????? ????? 00", "vS", "aA", "aD")  | @elementwise-bcast  |
@@ -1520,7 +1461,7 @@ for 0 <= j < len(vVal):
 ]
 
 #instruction-index(caption: [一元与近似特殊函数指令清单])[
-  | Instruction      | Format  | Encoding                                   | Section              |
+  | 指令             | 格式    | 编码                                       | 章节                 |
   | :--------------: | :-----: | :----------------------------------------- | :------------------- |
   | `aabs`           | R       | #operand-bits("0010 010 000 00000 00000 ????? ????? 00", "aS", "aD")  | @elementwise-approx  |
   | `aneg`           | R       | #operand-bits("0010 010 001 00000 00000 ????? ????? 00", "aS", "aD")  | @elementwise-approx  |
@@ -1535,7 +1476,7 @@ for 0 <= j < len(vVal):
 ]
 
 #instruction-index(caption: [融合乘加与掩码指令清单])[
-  | Instruction   | Format  | Encoding                                   | Section            |
+  | 指令          | 格式    | 编码                                       | 章节               |
   | :-----------: | :-----: | :----------------------------------------- | :----------------- |
   | `afmadd`      | R       | #operand-bits("0011 010 000 ????? ????? ????? ????? 00", "aC", "aB", "aA", "aD")  | @elementwise-fma   |
   | `vfmadd`      | R       | #operand-bits("0011 110 000 ????? ????? ????? ????? 00", "vC", "vB", "vA", "vD")  | @elementwise-fma   |
@@ -1545,10 +1486,10 @@ for 0 <= j < len(vVal):
   | `vmask.tail`  | R       | #operand-bits("0100 110 000 ????? ????? ????? ????? 00", "xLen", "fill", "vS", "vD")  | @elementwise-mask  |
 ]
 
-== 规约
+== 归约
 
-#instruction-index(caption: [规约指令清单])[
-  | Instruction            | Format  | Encoding                                   | Section          |
+#instruction-index(caption: [归约指令清单])[
+  | 指令                   | 格式    | 编码                                       | 章节             |
   | :--------------------: | :-----: | :----------------------------------------- | :--------------- |
   | `areduce.rows.sum`     | R       | #operand-bits("0101 010 000 00000 00000 ????? ????? 00", "aS", "vD")  | @reduce-areduce  |
   | `areduce.rows.max`     | R       | #operand-bits("0101 010 001 00000 00000 ????? ????? 00", "aS", "vD")  | @reduce-areduce  |
