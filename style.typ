@@ -98,7 +98,7 @@
   stroke: 0.35pt + luma(195),
 )
 
-// Label each run of operand bits, including partial fields such as ???00.
+// Label each run of operand bits, including partial fields such as 000??.
 #let operand-bits(pattern, ..operands) = {
   let labels = operands.pos()
   let parts = pattern.matches(regex("\\?+|[^?]+"))

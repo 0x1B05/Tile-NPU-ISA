@@ -25,7 +25,7 @@
 - 指令助记符、寄存器名与字段名使用等宽字体（如 `vadd`、`a0`、`rows`）。
 - 花括号表示该位置可取的一组文本，例如 `{t,a}{load,store}` 展开为 `tload`、`tstore`、`aload` 和 `astore`；同一表达式出现多组花括号时按顺序一一配对。
 - 汇编语法按目的操作数在前、源操作数在后的顺序书写，各指令的操作数顺序以对应章节的语法定义为准。
-- 位段记号 `x[hi:lo]` 表示从位 `hi` 到位 `lo` 的连续位（含两端，位 0 为最低有效位）；字段名末尾数字表示位宽（如 `uimm10`、`cS3`），作为汇编操作数时省略位宽后缀。
+- 位段记号 `x[hi:lo]` 表示从位 `hi` 到位 `lo` 的连续位（含两端，位 0 为最低有效位）；字段名末尾数字表示位宽（如 `uimm10`、`cS2`），作为汇编操作数时省略位宽后缀。
 - 指令表“操作”列用赋值式描述指令在目的寄存器有效区域上的效果。矩阵元素坐标写作 `[i,j]`，向量元素坐标写作 `[j]`，同时适用于矩阵与向量时写作 `[p]`。
 
 指令表与伪代码使用的通用操作数记号如下：
@@ -1466,12 +1466,12 @@ for 0 <= j < len(vVal):
   | `mma.nt.acc`         | R       | #operand-bits("0000 000 001 00000 ????? ????? ????? 10", "tB", "tA", "cD")  | @matrix-mma          |
   | `vmma.nt.zero`       | R       | #operand-bits("0000 000 010 ????? ????? ????? ????? 10", "row", "tB", "tA", "cD")  | @matrix-vmma-nt      |
   | `vmma.nt.acc`        | R       | #operand-bits("0000 000 011 ????? ????? ????? ????? 10", "row", "tB", "tA", "cD")  | @matrix-vmma-nt      |
-  | `adrain`             | R       | #operand-bits("0001 000 000 ???00 ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain        |
-  | `adrain.add`         | R       | #operand-bits("0001 000 001 ???00 ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain        |
-  | `adrain.f32`         | R       | #operand-bits("0001 000 010 ???00 00000 00000 ????? 10", "cS", "aD")  | @matrix-drain        |
-  | `vdrain`             | R       | #operand-bits("0001 100 000 ???00 ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain        |
-  | `vdrain.add`         | R       | #operand-bits("0001 100 001 ???00 ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain        |
-  | `vdrain.f32`         | R       | #operand-bits("0001 100 010 ???00 00000 00000 ????? 10", "cS", "vD")  | @matrix-drain        |
+  | `adrain`             | R       | #operand-bits("0001 000 000 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain        |
+  | `adrain.add`         | R       | #operand-bits("0001 000 001 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain        |
+  | `adrain.f32`         | R       | #operand-bits("0001 000 010 000?? 00000 00000 ????? 10", "cS", "aD")  | @matrix-drain        |
+  | `vdrain`             | R       | #operand-bits("0001 100 000 000?? ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain        |
+  | `vdrain.add`         | R       | #operand-bits("0001 100 001 000?? ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain        |
+  | `vdrain.f32`         | R       | #operand-bits("0001 100 010 000?? 00000 00000 ????? 10", "cS", "vD")  | @matrix-drain        |
   | `aquant.rows.q8s32`  | R       | #operand-bits("0010 000 000 00000 ????? ????? ????? 10", "vScale", "aS", "tD")  | @quantization-quant  |
   | `tdequant.rows.f32`  | R       | #operand-bits("0010 000 001 00000 ????? ????? ????? 10", "vScale", "tS", "aD")  | @quantization-quant  |
 ]
