@@ -319,7 +319,7 @@ structures:
       21-17: {name: row5, description: "vmma.nt Tile A row; 0 for mma"}
       16-12: {name: B5, description: "src2 tB (Tile)"}
       11-7: {name: A5, description: "src1 tA (Tile)"}
-      6-2: {name: cD5, description: "MatC dst c0..c3 (4..7 reserved)"}
+      6-2: {name: cD5, description: "MatC dst c0..c3 (4..31 reserved)"}
       1-0: {name: q, description: "space tag (10)"}
   drain:
     bits: 32

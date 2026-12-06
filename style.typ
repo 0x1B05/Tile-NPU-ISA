@@ -84,14 +84,14 @@
   )
 }
 
-// Markdown columns: Instruction | Format | Operation | Summary.
+// Markdown columns: 指令 | 格式 | 操作 | 说明.
 #let instruction-table = manual-table.with(
   columns: (2.1fr, 0.5fr, 2.5fr, 2.1fr),
   inset: 4pt,
   stroke: 0.35pt + luma(195),
 )
 
-// Markdown columns: Instruction | Format | Encoding | Section.
+// Markdown columns: 指令 | 格式 | 编码 | 章节.
 #let instruction-index = manual-table.with(
   columns: (1fr, 0.5fr, 2fr, 1fr),
   inset: 3.5pt,
