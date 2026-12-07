@@ -153,7 +153,7 @@ colors:
   cfg-reg:
     "31-28": "179,163,205"
     "27-26": "196,186,209"
-    "25": "196,186,209"
+    "25": "230,230,230"
     "24-22": "192,200,210"
     "21-17": "230,230,230"
     "16-12": "238,183,150"
@@ -252,7 +252,7 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0000": "MEM"}}
       27-26: {name: dom2, description: data domain, values: {"00": "Tile (x32B)", "01": "Acc (x128B)", "10": "reserved", "11": "Vec (x4B)"}}
       25: {name: "0", description: must be 0}
-      24-22: {name: funct3, description: "block op", values: {"000": "load", "001": "store"}}
+      24-22: {name: funct3, description: "block op (100/101 Tile only)", values: {"000": "load", "001": "store", "100": "load.t (Tile)", "101": "store.t (Tile)"}}
       21-12: {name: uimm10, description: unsigned domain-scaled offset}
       11-7: {name: xBase5, description: "Scalar base addr reg"}
       6-2: {name: D/S5, description: "D (load) / S (store)"}
@@ -374,8 +374,8 @@ structures:
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0100": "CFG_SETI"}}
       27-26: {name: sel2, description: config pool, values: {"00": "MC", "01": "VC", "10": "MD", "11": "reserved"}}
-      25-23: {name: funct3, description: "MC/VC: 000; MD: 000=normal, 001=transpose"}
-      22-7: {name: imm16, description: "MC: {0,cols6,rows6}; VC: {0,len6}; MD: zext(stride)"}
+      25-23: {name: funct3, description: "op (001..111 reserved)", values: {"000": "seti"}}
+      22-7: {name: imm16, description: "MC: {0,max_col5,0,max_row5}; VC: {0,max_idx5}; MD: zext(stride)"}
       6-2: {name: slot5, description: "slot 0..7 (0 ignored)"}
       1-0: {name: q, description: "space tag (10)"}
   cfg-reg:
@@ -383,12 +383,12 @@ structures:
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0101": "CFG_REG"}}
       27-26: {name: sel2, description: config pool, values: {"00": "MC", "01": "VC", "10": "MD", "11": "reserved"}}
-      25: {name: TF, description: "MD setx tf (0=normal, 1=transpose); others 0"}
+      25: {name: "0", description: must be 0}
       24-22: {name: funct3, description: "op (001..111 reserved)", values: {"000": "setx"}}
       21-17: {name: rsv5, description: must be 0}
-      16-12: {name: B5, description: "xCols (mc.setx); others 0"}
-      11-7: {name: A5, description: "Scalar src (xRows/xLen/xStride)"}
-      6-2: {name: D5, description: "destination config slot (0..7)"}
+      16-12: {name: B5, description: "xMaxCol (mc.setx); others 0"}
+      11-7: {name: A5, description: "Scalar src (xMaxRow/xMaxIdx/xStride)"}
+      6-2: {name: D5, description: "destination config reg (0..7)"}
       1-0: {name: q, description: "space tag (10)"}
   cfg-bind:
     bits: 32

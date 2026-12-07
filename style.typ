@@ -91,9 +91,9 @@
   stroke: 0.35pt + luma(195),
 )
 
-// Markdown columns: 指令 | 格式 | 编码 | 章节.
+// Markdown columns: 指令 | 格式 | 编码（31..0） | 章节.
 #let instruction-index = manual-table.with(
-  columns: (1fr, 0.5fr, 2fr, 1fr),
+  columns: (1.05fr, 0.45fr, 2.25fr, 0.75fr),
   inset: 3.5pt,
   stroke: 0.35pt + luma(195),
 )
@@ -115,4 +115,17 @@
   }
   assert.eq(index, labels.len())
   box(inset: (bottom: 6pt), line)
+}
+
+// Label explicit bit groups in format templates, e.g. ("0111", "major4").
+#let format-bits(..fields) = {
+  let items = fields.pos()
+  assert.eq(
+    items.map(((bits, _)) => bits.replace(" ", "").len()).sum(),
+    32,
+  )
+  box(
+    inset: (bottom: 6pt),
+    items.map(((bits, label)) => $limits(#raw(bits))_(#label)$).join([ ]),
+  )
 }

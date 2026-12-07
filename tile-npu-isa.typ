@@ -22,7 +22,7 @@
 本手册规定 Tile NPU 的指令集架构。@overview 给出架构状态、数值规则、执行与内存序、异常模型及指令编码格式；@ctrl-cfg 至 @reduction 按功能分类定义全部 NPU 指令的语义；@instructions 汇总全部 NPU 指令的二进制编码。
 
 记法约定：
-- 指令助记符、寄存器名与字段名使用等宽字体（如 `vadd`、`a0`、`rows`）。
+- 指令助记符、寄存器名与字段名使用等宽字体（如 `vadd`、`a0`、`max_row`）。
 - 花括号表示该位置可取的一组文本，例如 `{t,a}{load,store}` 展开为 `tload`、`tstore`、`aload` 和 `astore`；同一表达式出现多组花括号时展开为全部组合。
 - 汇编语法按目的操作数在前、源操作数在后的顺序书写，各指令的操作数顺序以对应章节的语法定义为准。
 - 位段记号 `x[hi:lo]` 表示从位 `hi` 到位 `lo` 的连续位（含两端，位 0 为最低有效位）；字段名末尾数字表示位宽（如 `uimm10`、`cS2`），作为汇编操作数时省略位宽后缀。
@@ -104,21 +104,21 @@ Tile NPU 是面向二维矩阵块（Tile）与一维向量计算的处理器架�
 配置寄存器独立于数据寄存器，分为 `MC`、`VC` 和 `MD` 三组，每组包含 8 个寄存器（编号 `0..7`），每个 `Tile` 和 `Acc` 寄存器关联一对 3-bit 绑定编号 `(mc_id, md_id)`，每个 `Vec` 寄存器关联 `(vc_id, md_id)`：
 
 #manual-table(
-  columns: (1.45fr, 0.95fr, 1.3fr, 2.15fr, 1.7fr),
+  columns: (1.28fr, 0.86fr, 1.2fr, 2.75fr, 1.41fr),
   caption: [共享配置寄存器],
 )[
-  | 配置组            | 汇编名称    | 适用对象        | 字段                                                           | `0` 号默认值                                                                      |
-  | :---------------: | :---------: | :-------------: | -------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-  | `MC`：二维形状    | `mc0..mc7`  | Tile、Acc       | `rows`（6b，行数） #linebreak() `cols`（6b，列数）             | `rows = 32` #linebreak() `cols = 32`                                              |
-  | `VC`：一维长度    | `vc0..vc7`  | Vec             | `len`（6b，长度）                                              | `len = 32`                                                                        |
-  | `MD`：访存描述符  | `md0..md7`  | Tile、Acc、Vec  | `stride_bytes`（32b，步长） #linebreak() `tf`（1b，转置标志）  | Tile：`32 B, tf=0` #linebreak() Acc：`128 B, tf=0` #linebreak() Vec：`4 B, tf=0`  |
+  | 配置组            | 汇编名称    | 适用对象        | 字段                                                                      | `0` 号默认值                                                    |
+  | :---------------: | :---------: | :-------------: | ------------------------------------------------------------------------- | --------------------------------------------------------------- |
+  | `MC`：二维形状    | `mc0..mc7`  | Tile、Acc       | `max_row`（5b，最大有效行号） #linebreak() `max_col`（5b，最大有效列号）  | `max_row = 31` #linebreak() `max_col = 31`                      |
+  | `VC`：一维长度    | `vc0..vc7`  | Vec             | `max_idx`（5b，最大有效 lane 号）                                         | `max_idx = 31`                                                  |
+  | `MD`：访存描述符  | `md0..md7`  | Tile、Acc、Vec  | `stride_bytes`（32b，无符号字节步长）                                     | Tile：`32 B` #linebreak() Acc：`128 B` #linebreak() Vec：`4 B`  |
 ]
 
-NPU 指令按程序序使用当前绑定的配置寄存器确定有效区域与访存视图：`Tile` 与 `Acc` 的有效区域涵盖满足 $0 <= i < op("rows")$、$0 <= j < op("cols")$ 的元素，`Vec` 的有效区域涵盖满足 $0 <= j < op("len")$ 的元素。`MatC` 不绑定配置寄存器，而是在每个寄存器内部维护有效标志 `valid` 与维度 `(rows, cols)`。
+NPU 指令按程序序使用当前绑定的配置寄存器确定有效区域与访存视图：`Tile` 与 `Acc` 的有效区域涵盖满足 $0 <= i <= op("max_row")$、$0 <= j <= op("max_col")$ 的元素，`Vec` 的有效区域涵盖满足 $0 <= j <= op("max_idx")$ 的元素。`MatC` 不绑定配置寄存器，而是在每个寄存器内部维护有效标志 `valid` 与有效边界 `(max_row, max_col)`。
 
-`mc0`、`vc0` 与 `md0` 为只读默认配置寄存器，以 `0` 号配置寄存器为目的的配置写指令按空操作（NOP）处理。可写配置寄存器 `1..7` 在复位或 kernel 启动时清零；`rows`、`cols` 或 `len` 为 0 表示未配置，NPU 指令引用未配置的 `MC` 或 `VC` 寄存器时触发 `CFG_USAGE_ERR`。
+`mc0`、`vc0` 与 `md0` 为只读默认配置寄存器，以 `0` 号配置寄存器为目的的配置写指令按空操作（NOP）处理。复位或 kernel 启动时，可写配置寄存器 `mc1..mc7` 与 `vc1..vc7` 全部位置 1，即默认满尺寸，`md1..md7` 清零（`stride_bytes = 0`）。
 
-数据寄存器绑定 `md0` 时，访存按指令所属寄存器类自动采用上表默认连续步长（`Tile` 为 32 B、`Acc` 为 128 B、`Vec` 为 4 B，且 `tf = 0`）。`MD` 中的 `stride_bytes` 与转置标志 `tf`（`0` 为正常映射，`1` 为行列转置映射）用于确定访存指令的元素地址映射，具体地址计算与使用约束见 @memory。
+数据寄存器绑定 `md0` 时，访存按指令所属寄存器类自动采用上表默认连续步长（`Tile` 为 32 B、`Acc` 为 128 B、`Vec` 为 4 B）。`MD` 中的 `stride_bytes` 用于确定访存指令的元素地址映射，具体地址计算与转置访存规则见 @memory。
 
 === 复位与启动状态
 
@@ -128,17 +128,18 @@ NPU 指令按程序序使用当前绑定的配置寄存器确定有效区域与�
   columns: (2.3fr, 3.7fr),
   caption: [复位与 kernel 启动时的架构状态],
 )[
-  | 架构状态                            | 初始值                                       |
-  | ----------------------------------- | -------------------------------------------- |
-  | `pc`                                | 启动时设为 `ENTRY_PC`；复位后停止取指        |
-  | `x0`                                | 恒为 `0`                                     |
-  | `x1..x31`                           | 全部清零（`0`）                              |
-  | `t0..t31`、`a0..a15`、`v0..v31`     | 全部物理元素清零（`0`）                      |
-  | `c0..c3`                            | `valid = 0`（数据与维度无效）                |
-  | `mc1..mc7`、`vc1..vc7`、`md1..md7`  | 全部清零（`MC`/`VC` 处于未配置态）           |
-  | 绑定表                              | 所有 `Tile`、`Acc`、`Vec` 均绑定至 `(0, 0)`  |
-  | `ERR_FLAGS`、`ERR_PC`、`ERR_ADDR`   | 全部清零（`0`）                              |
-  | `STATUS`                            | 复位后为 `IDLE`；启动后为 `RUNNING`          |
+  | 架构状态                           | 初始值                                         |
+  | ---------------------------------- | ---------------------------------------------- |
+  | `pc`                               | 启动时设为 `ENTRY_PC`；复位后停止取指          |
+  | `x0`                               | 恒为 `0`                                       |
+  | `x1..x31`                          | 全部清零（`0`）                                |
+  | `t0..t31`、`a0..a15`、`v0..v31`    | 全部物理元素清零（`0`）                        |
+  | `c0..c3`                           | `valid = 0`（数据与维度无效）                  |
+  | `mc1..mc7`、`vc1..vc7`             | 全部置 1（最大有效下标为 `31`，即默认满尺寸）  |
+  | `md1..md7`                         | 全部清零（`stride_bytes = 0`）                 |
+  | 绑定表                             | 所有 `Tile`、`Acc`、`Vec` 均绑定至 `(0, 0)`    |
+  | `ERR_FLAGS`、`ERR_PC`、`ERR_ADDR`  | 全部清零（`0`）                                |
+  | `STATUS`                           | 复位后为 `IDLE`；启动后为 `RUNNING`            |
 ]
 
 == 数值格式与浮点规则 <numeric-rules>
@@ -198,21 +199,21 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   columns: (0.45fr, 1.55fr, 0.7fr, 3.3fr),
   caption: [ERR_FLAGS 异常位定义],
 )[
-  | 位        | 名称                   | 类型  | 触发条件                                                                                                                                                                                                                                            |
-  | :-------: | ---------------------- | :---: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `0`       | `INST_MISALIGN`        | 同步  | 取指、分支或跳转目标 `pc` 未按 4 字节对齐                                                                                                                                                                                                           |
-  | `1`       | `INST_FAULT`           | 同步  | 取指总线返回访问错误                                                                                                                                                                                                                                |
-  | `2`       | `ILLEGAL_INST`         | 同步  | 未分配编码、保留位非零、越界寄存器或配置编号（`a16..31`、`c4..31`、`mc/vc/md 8..31`、`bind` 范围越界）、`argmax` 目的同号（`vIdx == vVal`）或未实现的 RISC-V 扩展指令                                                                               |
-  | `3`       | `SCALAR_MEM_MISALIGN`  | 同步  | RV64IM 标量 load/store 地址未自然对齐                                                                                                                                                                                                               |
-  | `4`       | `SCALAR_MEM_FAULT`     | 同步  | RV64IM 标量 load/store 总线返回访问错误                                                                                                                                                                                                             |
-  | `5`       | `CFG_VALUE_ERR`        | 同步  | 写配置寄存器 `1..7` 的参数非法（`rows`/`cols`/`len` 不在 $[1, 32]$，或 `md.setx` 步长超出 `u32`）                                                                                                                                                   |
-  | `6`       | `CFG_USAGE_ERR`        | 同步  | NPU 指令执行前配置或状态校验失败，包括引用未配置 `MC`/`VC`、操作数形状不匹配、非块 `Tile` 访存使用 `MD.tf != 0`、`gather` 索引长度不足、`*.acc` 或 `DRAIN` 读取未初始化 `cS`、`vdrain*` 源 `rows(cS) != 1`、行号或 lane 索引越界等，详见各指令章节  |
-  | `7`       | `NPU_MEM_MISALIGN`     | 同步  | `Acc` 或 `Vec` 访存（含 `vload.gather`）的有效基址或绑定 `MD.stride_bytes` 未按 4 字节对齐                                                                                                                                                          |
-  | `8`       | `NPU_MEM_FAULT`        | 异步  | NPU 访存有效地址超出 `u48` / 平台范围，或外部访存总线返回错误                                                                                                                                                                                       |
-  | `9`       | `MXU_ERR`              | 异步  | 矩阵计算单元上报硬件执行错误                                                                                                                                                                                                                        |
-  | `10`      | `ECALL_STOP`           | 同步  | 执行 RV64IM `ecall`                                                                                                                                                                                                                                 |
-  | `11`      | `EBREAK_STOP`          | 同步  | 执行 RV64IM `ebreak`                                                                                                                                                                                                                                |
-  | `12..31`  | `reserved`             | —     | 固定为 `0`                                                                                                                                                                                                                                          |
+  | 位        | 名称                   | 类型  | 触发条件                                                                                                                                                                                      |
+  | :-------: | ---------------------- | :---: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `0`       | `INST_MISALIGN`        | 同步  | 取指、分支或跳转目标 `pc` 未按 4 字节对齐                                                                                                                                                     |
+  | `1`       | `INST_FAULT`           | 同步  | 取指总线返回访问错误                                                                                                                                                                          |
+  | `2`       | `ILLEGAL_INST`         | 同步  | 未分配编码、保留位非零、越界寄存器或配置编号（`a16..31`、`c4..31`、`mc/vc/md 8..31`、`bind` 范围越界）、`argmax` 目的同号（`vIdx == vVal`）或未实现的 RISC-V 扩展指令                         |
+  | `3`       | `SCALAR_MEM_MISALIGN`  | 同步  | RV64IM 标量 load/store 地址未自然对齐                                                                                                                                                         |
+  | `4`       | `SCALAR_MEM_FAULT`     | 同步  | RV64IM 标量 load/store 总线返回访问错误                                                                                                                                                       |
+  | `5`       | `CFG_VALUE_ERR`        | 同步  | 标量写配置寄存器 `1..7` 的参数越界（`mc.setx`/`vc.setx` 参数高位 `[63:5] != 0`，或 `md.setx` 步长高位 `[63:32] != 0`）                                                                        |
+  | `6`       | `CFG_USAGE_ERR`        | 同步  | NPU 指令执行前配置或状态校验失败，包括操作数形状不匹配、`gather` 索引长度不足、`*.acc` 或 `DRAIN` 读取未初始化 `cS`、`vdrain*` 源 `max_row(cS) != 0`、行号或 lane 索引越界等，详见各指令章节  |
+  | `7`       | `NPU_MEM_MISALIGN`     | 同步  | `Acc` 或 `Vec` 访存（含 `vload.gather`）的有效基址或绑定 `MD.stride_bytes` 未按 4 字节对齐                                                                                                    |
+  | `8`       | `NPU_MEM_FAULT`        | 异步  | NPU 访存有效地址超出 `u48` / 平台范围，或外部访存总线返回错误                                                                                                                                 |
+  | `9`       | `MXU_ERR`              | 异步  | 矩阵计算单元上报硬件执行错误                                                                                                                                                                  |
+  | `10`      | `ECALL_STOP`           | 同步  | 执行 RV64IM `ecall`                                                                                                                                                                           |
+  | `11`      | `EBREAK_STOP`          | 同步  | 执行 RV64IM `ebreak`                                                                                                                                                                          |
+  | `12..31`  | `reserved`             | —     | 固定为 `0`                                                                                                                                                                                    |
 ]
 
 === 运行生命周期与异常处理
@@ -237,7 +238,7 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   | ------------------- | ----------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
   | 标量与同步          | `Scalar`                      | 标量运算与控制流、内存同步栅栏及 kernel 结束                  | RV64IM #linebreak() `fence.mem`、`fence.all`、`kernel.end`                                           |
   | 配置与绑定          | `Scalar`、`MC`、`VC`、`MD`    | 设置共享形状与访存描述符、建立数据寄存器绑定                  | `{mc,vc,md}.seti`、`{mc,vc,md}.setx` #linebreak() `bind.{cfg,mem}`                                   |
-  | 地址与访存          | 内存、`Tile`、`Acc`、`Vec`    | 由标量基址与绑定 `MD` 执行整块访存与 gather 加载              | `{t,a,v}{load,store}` #linebreak() `{t,v}load.gather`                                                |
+  | 地址与访存          | 内存、`Tile`、`Acc`、`Vec`    | 由标量基址与绑定 `MD` 执行整块访存与 gather 加载              | `{t,a,v}{load,store}` #linebreak() `t{load,store}.t`、`{t,v}load.gather`                             |
   | 填充与搬运          | `Acc`、`Vec`、`Scalar`        | 寄存器填充、复制、行搬运、lane 写入与广播                     | `{a,v}{fill,fillx,copy}` #linebreak() `a{insert,extract}.row` #linebreak() `v{insert,broadcast}`     |
   | 矩阵乘、导出与量化  | `Tile`、`MatC`、`Acc`、`Vec`  | `i8` 矩阵乘/点积（`i32` 累加）、反量化导出与按行量化          | `mma`、`vmma` #linebreak() `adrain`、`vdrain` #linebreak() `aquant.rows.q8s32`、`tdequant.rows.f32`  |
   | 逐元素、广播与掩码  | `Acc`、`Vec`、`Scalar`        | `f32` 逐元素算术、融合乘加、近似特殊函数、广播与掩码          | `{a,v}op`、`{a,v}fmadd` #linebreak() `.byrow`、`.bycol` #linebreak() `amask.*`、`vmask.tail`         |
@@ -302,7 +303,6 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   | `IS`    | 索引来源选择（`[25]`）：`0` 为 `index5` 立即数，`1` 为 Scalar 寄存器索引        |
   | `DIR`   | 广播方向（`[25]`）：`0` 为按行（`byrow`），`1` 为按列（`bycol`）                |
   | `MV`    | `DRAIN` 目标类选择（`[27]`）：`0` 为 `adrain`（Acc），`1` 为 `vdrain`（Vec）    |
-  | `TF`    | `md.setx` 转置标志（`[25]`）：`0` 为正常映射，`1` 为转置映射                    |
   | `BM`    | `CFG_BIND` 绑定目标（`[25]`）：`0` 绑定形状（`MC`/`VC`），`1` 绑定访存（`MD`）  |
   | `fmt3`  | `MMA` 输入格式（`[27:25]`）：`000` 为 `i8`，其余保留                            |
   | `qf3`   | `QNT` 量化格式（`[27:25]`）：`000` 为 `q8s32`，其余保留                         |
@@ -315,7 +315,7 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
 - 各指令族未列出的 `sel2`、`sel3` 与 `funct3` 取值均为保留编码，触发 `ILLEGAL_INST`。
 
 #note[
-  NPU 指令按 `q` → `major4` → `funct3` → `sel3` 分层译码；常用操作数字段位置（`dst` 在 `[6:2]`、`src1` 在 `[11:7]`、`src2` 在 `[16:12]`）在格式间保持一致，便于硬件在译码完成前读取寄存器堆。`sel3` 高位优先放置 `dom2` 或配置组选择，单比特变体位（`BX`、`IS`、`DIR`、`TF`、`BM`）固定位于 `[25]`。
+  NPU 指令按 `q` → `major4` → `funct3` → `sel3` 分层译码；常用操作数字段位置（`dst` 在 `[6:2]`、`src1` 在 `[11:7]`、`src2` 在 `[16:12]`）在格式间保持一致，便于硬件在译码完成前读取寄存器堆。`sel3` 高位优先放置 `dom2` 或配置组选择，单比特变体位（`BX`、`IS`、`DIR`、`BM`）固定位于 `[25]`。
 ]
 
 === `major4` 分配 <major-opcodes>
@@ -373,7 +373,7 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
 `SYS` 位于 `q = 10`、`major4 = 0111`，使用 Z 格式。`rsv3[27:25]` 与 `rsv20[21:2]` 必须置 0，`funct3 = 011..111` 为保留编码。
 
 #example[
-  设 `mc1` 配置为 $1 times 1$（`t0` 绑定 `mc1` 与 `md0`），`x1` 指向的字节初始为 `0x11`，`x2` 为 `0x22`：
+  设 `mc1` 配置为 `max_row = 0, max_col = 0`（即 $1 times 1$，`t0` 绑定 `mc1` 与 `md0`），`x1` 指向的字节初始为 `0x11`，`x2` 为 `0x22`：
 
   ```asm
   tload t0, 0(x1)
@@ -389,53 +389,51 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
 共享配置寄存器分为 `MC`（`mc0..mc7`）、`VC`（`vc0..vc7`）和 `MD`（`md0..md7`）三组。编号越界（`8..31`）或保留位非零触发 `ILLEGAL_INST`；合法编码下以只读默认配置寄存器 `mc0`、`vc0` 或 `md0` 为目的的配置写指令按空操作（NOP）处理，不修改架构状态，亦不校验写入值。
 
 #instruction-table(
-  columns: (1.2fr, 0.45fr, 2.1fr, 2.6fr),
+  columns: (1.05fr, 0.45fr, 2.55fr, 2.35fr),
   caption: [配置与绑定指令],
 )[
-  | 指令           | 格式  | 操作                                 | 说明                                         |
-  | :------------- | :---: | ------------------------------------ | -------------------------------------------- |
-  | `mc.seti`      | I     | `mc[K] = (imm16[5:0], imm16[11:6])`  | 立即数设置二维形状寄存器 `mcK`。             |
-  | `vc.seti`      | I     | `vc[K] = imm16[5:0]`                 | 立即数设置一维长度寄存器 `vcK`。             |
-  | `md.seti{.t}`  | I     | `md[K] = (zext(imm16), tf)`          | 立即数设置访存描述符 `mdK`（`.t` 置转置）。  |
-  | `mc.setx`      | R     | `mc[K] = (x[xRows], x[xCols])`       | 从两个 Scalar 设置 `mcK` 行列数。            |
-  | `vc.setx`      | R     | `vc[K] = x[xLen]`                    | 从 Scalar 设置 `vcK` 长度。                  |
-  | `md.setx{.t}`  | R     | `md[K] = (x[xStride][31:0], tf)`     | 从 Scalar 设置 `mdK` 步长（`.t` 置转置）。   |
-  | `bind.cfg`     | R     | `cfg_id[D..D+N] = K`                 | 将连续数据寄存器绑定到 `mcK` 或 `vcK`。      |
-  | `bind.mem`     | R     | `md_id[D..D+N] = K`                  | 将连续数据寄存器绑定到 `mdK`。               |
+  | 指令        | 格式  | 操作                                          | 说明                                       |
+  | :---------- | :---: | --------------------------------------------- | ------------------------------------------ |
+  | `mc.seti`   | I     | `mc[K] = (imm16[4:0], imm16[12:8])`           | 立即数设置二维形状寄存器 `mcK`。           |
+  | `vc.seti`   | I     | `vc[K] = imm16[4:0]`                          | 立即数设置一维长度寄存器 `vcK`。           |
+  | `md.seti`   | I     | `md[K] = zext(imm16)`                         | 立即数设置访存描述符 `mdK` 步长。          |
+  | `mc.setx`   | R     | `mc[K] = (x[xMaxRow][4:0], x[xMaxCol][4:0])`  | 从两个 Scalar 设置 `mcK` 最大有效行列号。  |
+  | `vc.setx`   | R     | `vc[K] = x[xMaxIdx][4:0]`                     | 从 Scalar 设置 `vcK` 最大有效 lane 号。    |
+  | `md.setx`   | R     | `md[K] = x[xStride][31:0]`                    | 从 Scalar 设置 `mdK` 步长。                |
+  | `bind.cfg`  | R     | `cfg_id[D..D+N] = K`                          | 将连续数据寄存器绑定到 `mcK` 或 `vcK`。    |
+  | `bind.mem`  | R     | `md_id[D..D+N] = K`                           | 将连续数据寄存器绑定到 `mdK`。             |
 ]
 
 === 立即数配置（`CFG_SETI`） <cfg-seti>
 
 ```asm
-mc.seti    mcK, rows, cols
-vc.seti    vcK, len
-md.seti    mdK, stride
-md.seti.t  mdK, stride
+mc.seti  mcK, max_row, max_col
+vc.seti  vcK, max_idx
+md.seti  mdK, stride
 ```
 
 #rivet-encoding-figure(cfg-seti-schema, caption: [立即数配置格式 (CFG_SETI, I)])
 
-`CFG_SETI` 位于 `q = 10`、`major4 = 0100`，使用 I 格式。各配置组的 `imm16[22:7]` 解释规则如下：
-- `mc.seti`（`sel2 = 00`，`funct3 = 000`）：`imm16[5:0]` 为 `rows`，`imm16[11:6]` 为 `cols`，`imm16[15:12]` 须置 0。
-- `vc.seti`（`sel2 = 01`，`funct3 = 000`）：`imm16[5:0]` 为 `len`，`imm16[15:6]` 须置 0。
-- `md.seti` / `md.seti.t`（`sel2 = 10`）：将 `imm16` 零扩展至 32-bit 无符号整数（$[0, 65535]$）写入 `stride_bytes`，并按 `funct3` 将 `tf` 置为 `0`（`000`）或 `1`（`001`）。
+`CFG_SETI` 位于 `q = 10`、`major4 = 0100`，使用 I 格式，`funct3[25:23] = 000`（`001..111` 保留）。各配置组的 `imm16[22:7]` 解释规则如下：
+- `mc.seti`（`sel2 = 00`）：按字节对齐打包，`imm16[4:0]` 为 `max_row`，`imm16[12:8]` 为 `max_col`，高保留位 `imm16[7:5]` 与 `imm16[15:13]` 须置 0。
+- `vc.seti`（`sel2 = 01`）：`imm16[4:0]` 为 `max_idx`，`imm16[15:5]` 须置 0。
+- `md.seti`（`sel2 = 10`）：将 `imm16` 零扩展至 32-bit 无符号整数（$[0, 65535]$）写入 `stride_bytes`。
 
-写入 `1..7` 号配置寄存器时，`mc.seti` 与 `vc.seti` 要求 `rows`、`cols`、`len` 落在 $[1, 32]$ 内，否则触发 `CFG_VALUE_ERR`。
+合法编码下，`CFG_SETI` 的立即数字段取值均有效，不触发 `CFG_VALUE_ERR`。
 
 === 标量配置（`CFG_REG`） <cfg-reg>
 
 ```asm
-mc.setx    mcK, xRows, xCols
-vc.setx    vcK, xLen
-md.setx    mdK, xStride
-md.setx.t  mdK, xStride
+mc.setx  mcK, xMaxRow, xMaxCol
+vc.setx  vcK, xMaxIdx
+md.setx  mdK, xStride
 ```
 
 #rivet-encoding-figure(cfg-reg-schema, caption: [标量配置格式 (CFG_REG, R)])
 
-`CFG_REG` 位于 `q = 10`、`major4 = 0101`，使用 R 格式，`funct3 = 000`（`001..111` 保留），`rsv5[21:17]` 须置 0。写入 `1..7` 号配置寄存器时的参数校验与行为如下：
-- `mc.setx`（`sel2 = 00`，`TF = 0`）与 `vc.setx`（`sel2 = 01`，`TF = 0`）：按完整 64-bit 无符号值校验 `x[xRows]`、`x[xCols]`、`x[xLen]` 须落在 $[1, 32]$ 内，越界触发 `CFG_VALUE_ERR`；`vc.setx` 的 `B5[16:12]` 须置 0。
-- `md.setx` / `md.setx.t`（`sel2 = 10`）：校验 `x[xStride][63:32] == 0`，否则触发 `CFG_VALUE_ERR`；通过后将 `x[xStride][31:0]` 写入 `stride_bytes`，并按 `TF` 将 `tf` 置为 `0` 或 `1`。`B5[16:12]` 须置 0。
+`CFG_REG` 位于 `q = 10`、`major4 = 0101`，使用 R 格式，`sel3 = {sel2, 0}`（`[25]` 须置 0），`funct3 = 000`（`001..111` 保留），`rsv5[21:17]` 须置 0。写入 `1..7` 号配置寄存器时的参数校验与行为如下：
+- `mc.setx`（`sel2 = 00`）与 `vc.setx`（`sel2 = 01`）：按完整 64-bit 值校验 `x[xMaxRow][63:5] == 0`、`x[xMaxCol][63:5] == 0` 或 `x[xMaxIdx][63:5] == 0`（即取值落在 $[0, 31]$），否则触发 `CFG_VALUE_ERR`；通过后写入低 5 位。`vc.setx` 的 `B5[16:12]` 须置 0。
+- `md.setx`（`sel2 = 10`）：校验 `x[xStride][63:32] == 0`，否则触发 `CFG_VALUE_ERR`；通过后将 `x[xStride][31:0]` 写入 `stride_bytes`。`B5[16:12]` 须置 0。
 
 === 寄存器绑定（`CFG_BIND`） <cfg-bind>
 
@@ -453,7 +451,7 @@ bind.mem  {t,a,v}D, mdK[, N]
   配置一块 $16 times 32$ 的行主序矩阵视图（步长存放在 `xStride`），并将 `t0..t3` 绑定到该视图：
 
   ```asm
-  mc.seti   mc1, 16, 32
+  mc.seti   mc1, 15, 31     # max_row = 15, max_col = 31 (16x32)
   md.setx   md1, xStride
   bind.cfg  t0, mc1, 3      # t0..t3 -> mc1 (16x32)
   bind.mem  t0, md1, 3      # t0..t3 -> md1 (stride = xStride)
@@ -462,7 +460,7 @@ bind.mem  {t,a,v}D, mdK[, N]
 
 = 地址与访存 <memory>
 
-本章定义位于 `q = 01`、`major4 = 0000`（`MEM`）的 NPU 访存指令，包括二维矩阵与一维向量的整块读写及基于索引向量的 gather 加载。访存指令由标量寄存器 `xBase` 提供内存基址，结合目标或源寄存器绑定的 `MC`/`VC`（有效区域）与 `MD`（步长与转置标志）计算元素地址，且不修改 `xBase` 与绑定配置。NPU 与标量访存之间的内存序见 @memory-model。
+本章定义位于 `q = 01`、`major4 = 0000`（`MEM`）的 NPU 访存指令，包括二维矩阵与一维向量的整块读写、Tile 转置读写及基于索引向量的 gather 加载。访存指令由标量寄存器 `xBase` 提供内存基址，结合目标或源寄存器绑定的 `MC`/`VC`（有效区域）与 `MD`（字节步长）计算元素地址，且不修改 `xBase` 与绑定配置。NPU 与标量访存之间的内存序见 @memory-model。
 
 #instruction-table(
   columns: (1.2fr, 0.45fr, 2.2fr, 2.65fr),
@@ -472,6 +470,8 @@ bind.mem  {t,a,v}D, mdK[, N]
   | :-------------- | :---: | ------------------------------ | ------------------------------------------------------------ |
   | `{t,a}load`     | M     | `D[i,j] = memory[addr(i,j)]`   | 以 `xBase + offset` 与绑定 `MD` 加载 Tile 或 Acc 有效区域。  |
   | `{t,a}store`    | M     | `memory[addr(i,j)] = S[i,j]`   | 将 Tile 或 Acc 有效区域写回内存。                            |
+  | `tload.t`       | M     | `D[i,j] = memory[addr(j,i)]`   | 转置加载 Tile 有效区域（行列交换）。                         |
+  | `tstore.t`      | M     | `memory[addr(j,i)] = S[i,j]`   | 转置写回 Tile 有效区域（行列交换）。                         |
   | `vload`         | M     | `D[j] = memory[addr(j)]`       | 以 `xBase + offset` 与绑定 `MD` 加载 Vec 有效区域。          |
   | `vstore`        | M     | `memory[addr(j)] = S[j]`       | 将 Vec 有效区域写回内存。                                    |
   | `tload.gather`  | R     | `D[i,j] = memory[gaddr(i,j)]`  | 以 Vec 索引向量 gather 加载到 Tile 行。                      |
@@ -481,19 +481,21 @@ bind.mem  {t,a,v}D, mdK[, N]
 == 矩阵与向量整块访存 <mem-block>
 
 ```asm
-tload   tD, offset(xBase)
-tstore  tS, offset(xBase)
+tload    tD, offset(xBase)
+tstore   tS, offset(xBase)
+tload.t  tD, offset(xBase)
+tstore.t tS, offset(xBase)
 
-aload   aD, offset(xBase)
-astore  aS, offset(xBase)
+aload    aD, offset(xBase)
+astore   aS, offset(xBase)
 
-vload   vD, offset(xBase)
-vstore  vS, offset(xBase)
+vload    vD, offset(xBase)
+vstore   vS, offset(xBase)
 ```
 
 #rivet-encoding-figure(mem-block-schema, caption: [整块访存格式 (MEM, M)])
 
-整块访存使用 M 格式，`q = 01`、`major4 = 0000`，`sel3 = {dom2, 0}`（`[25]` 须置 0，`dom2 = 10` 保留），`funct3` 取 `000`（load）或 `001`（store）。整块访存的有效基址定义为：
+整块访存使用 M 格式，`q = 01`、`major4 = 0000`，`sel3 = {dom2, 0}`（`[25]` 须置 0，`dom2 = 10` 保留）。`funct3` 取 `000`（load）、`001`（store）、`100`（`tload.t`，仅 `dom2 = 00` 合法）或 `101`（`tstore.t`，仅 `dom2 = 00` 合法）；`funct3[2]` 为转置标志，`dom2 != 00` 配合 `100` 或 `101` 触发 `ILLEGAL_INST`。整块访存的有效基址定义为：
 
 $ "eff_addr" = x["xBase"] + (op("zext")("uimm10") << "shift") $
 
@@ -516,7 +518,7 @@ $ "eff_addr" = x["xBase"] + (op("zext")("uimm10") << "shift") $
   10-bit 无符号偏移经按类倍增后，可从同一基址寻址连续 32 个满尺寸块的起点（Tile 1 KiB、Acc 4 KiB、Vec 128 B）。
 ]
 
-所有访存地址均按 64-bit 无符号整数计算。对 `Tile` 和 `Acc` 二维内存视图（`elem_bytes` 对 `Tile` 为 1，对 `Acc` 为 4），正常坐标映射（`MD.tf = 0`）下的元素字节地址为：
+所有访存地址均按 64-bit 无符号整数计算。对 `Tile` 和 `Acc` 二维内存视图（`elem_bytes` 对 `Tile` 为 1，对 `Acc` 为 4），元素字节地址定义为：
 
 $
   op("addr")(i,j) = "eff_addr" + i dot op("zext64")("stride_bytes") + j dot "elem_bytes"
@@ -526,17 +528,17 @@ $
 
 $ op("addr")(j) = "eff_addr" + j dot op("zext64")("stride_bytes") $
 
-矩阵整块 load / store 遍历有效区域 `rows × cols`：
+矩阵整块 load / store 遍历有效区域：
 
 ```text
 load:
-    for 0 <= i < rows(D):
-        for 0 <= j < cols(D):
+    for 0 <= i <= max_row(D):
+        for 0 <= j <= max_col(D):
             D[i,j] ← memory[addr(i,j)]
 
 store:
-    for 0 <= i < rows(S):
-        for 0 <= j < cols(S):
+    for 0 <= i <= max_row(S):
+        for 0 <= j <= max_col(S):
             memory[addr(i,j)] ← S[i,j]
 ```
 
@@ -544,26 +546,33 @@ store:
 
 ```text
 load:
-    for 0 <= j < len(D):
+    for 0 <= j <= max_idx(D):
         D[j] ← memory[addr(j)]
 
 store:
-    for 0 <= j < len(S):
+    for 0 <= j <= max_idx(S):
         memory[addr(j)] ← S[j]
 ```
 
-`Acc` 和 `Vec` 访存要求绑定 `MD.tf == 0`，否则触发 `CFG_USAGE_ERR`；且要求有效基址 `eff_addr` 与绑定 `MD.stride_bytes` 均为 4 字节对齐，否则触发 `NPU_MEM_MISALIGN`。
+`Acc` 和 `Vec` 访存要求有效基址 `eff_addr` 与绑定 `MD.stride_bytes` 均为 4 字节对齐，否则触发 `NPU_MEM_MISALIGN`。
 
 === 转置 <transpose>
 
-绑定 `MD` 的 `tf = 1` 仅对块 `Tile` 访存（`tload` / `tstore`）合法，访存时交换行列坐标：
+`tload.t`（`funct3 = 100`）与 `tstore.t`（`funct3 = 101`）仅定义于 `Tile` 类（`dom2 = 00`），访存时交换行列坐标：
 
 ```text
-load:  tD[i,j] ← memory[addr(j,i)]
-store: memory[addr(j,i)] ← tS[i,j]
+tload.t:
+    for 0 <= i <= max_row(tD):
+        for 0 <= j <= max_col(tD):
+            tD[i,j] ← memory[addr(j,i)]
+
+tstore.t:
+    for 0 <= i <= max_row(tS):
+        for 0 <= j <= max_col(tS):
+            memory[addr(j,i)] ← tS[i,j]
 ```
 
-转置访问在内存中覆盖 `cols(t)` 行，每行连续访问 `rows(t)` 字节。
+转置访问在内存中覆盖 `max_col(t) + 1` 行，每行连续访问 `max_row(t) + 1` 字节。
 
 == Gather 加载 <mem-gather>
 
@@ -574,13 +583,13 @@ vload.gather  vD, (xBase), vIdx
 
 #rivet-encoding-figure(mem-gather-schema, caption: [Gather 访存格式 (MEM, R)])
 
-Gather 加载使用 R 格式，`q = 01`、`major4 = 0000`、`funct3 = 010`（`011..111` 保留），`sel3 = {dom2, 0}` 仅支持 `Tile`（`dom2 = 00`）与 `Vec`（`dom2 = 11`），`rsv5[21:17]` 须置 0。
+Gather 加载使用 R 格式，`q = 01`、`major4 = 0000`、`funct3 = 010`（`011`、`110`、`111` 保留），`sel3 = {dom2, 0}` 仅支持 `Tile`（`dom2 = 00`）与 `Vec`（`dom2 = 11`），`rsv5[21:17]` 须置 0。
 
-`vIdx` 为 `Vec` 索引向量，每个有效 lane 按无符号 32-bit（`u32`）解释；绑定 `MD.stride_bytes` 按无符号 32-bit（`u32`）解释，且要求 `MD.tf == 0`（否则触发 `CFG_USAGE_ERR`）。`vload.gather` 还要求 `x[xBase]` 与绑定 `MD.stride_bytes` 均为 4 字节对齐，否则触发 `NPU_MEM_MISALIGN`。
+`vIdx` 为 `Vec` 索引向量，每个有效 lane 按无符号 32-bit（`u32`）解释；绑定 `MD.stride_bytes` 按无符号 32-bit（`u32`）解释。`vload.gather` 还要求 `x[xBase]` 与绑定 `MD.stride_bytes` 均为 4 字节对齐，否则触发 `NPU_MEM_MISALIGN`。
 
 Gather 加载要求索引向量有效长度不少于本次访存条目数，否则触发 `CFG_USAGE_ERR`：
-- `tload.gather`：要求 $op("len")("vIdx") >= op("rows")("tD")$。
-- `vload.gather`：要求 $op("len")("vIdx") >= op("len")("vD")$。
+- `tload.gather`：要求 $op("max_idx")("vIdx") >= op("max_row")("tD")$。
+- `vload.gather`：要求 $op("max_idx")("vIdx") >= op("max_idx")("vD")$。
 
 `tload.gather` 的元素地址按 64-bit 无符号算术计算：
 
@@ -589,8 +598,8 @@ $
 $
 
 ```text
-for 0 <= i < rows(tD):
-    for 0 <= j < cols(tD):
+for 0 <= i <= max_row(tD):
+    for 0 <= j <= max_col(tD):
         tD[i,j] ← memory[gaddr(i,j)]
 ```
 
@@ -601,7 +610,7 @@ $
 $
 
 ```text
-for 0 <= j < len(vD):
+for 0 <= j <= max_idx(vD):
     vD[j] ← memory[gaddr(j)]
 ```
 
@@ -662,12 +671,12 @@ for 0 <= j < len(vD):
 
 ```text
 matrix:
-    for 0 <= i < rows(D):
-        for 0 <= j < cols(D):
+    for 0 <= i <= max_row(D):
+        for 0 <= j <= max_col(D):
             D[i,j] ← value
 
 vector:
-    for 0 <= j < len(D):
+    for 0 <= j <= max_idx(D):
         D[j] ← value
 ```
 
@@ -677,16 +686,16 @@ vector:
 {a,v}copy D, S
 ```
 
-`{a,v}copy` 位于 `REG_MOVE`（`funct3 = 001`，格式见 @fill-instr），按位复制同类源寄存器的有效区域至目的寄存器，要求源与目的有效形状一致（`rows`/`cols` 或 `len` 相等），否则触发 `CFG_USAGE_ERR`。
+`{a,v}copy` 位于 `REG_MOVE`（`funct3 = 001`，格式见 @fill-instr），按位复制同类源寄存器的有效区域至目的寄存器，要求源与目的有效形状一致（`max_row`/`max_col` 或 `max_idx` 相等），否则触发 `CFG_USAGE_ERR`。
 
 ```text
 matrix:
-    for 0 <= i < rows(D):
-        for 0 <= j < cols(D):
+    for 0 <= i <= max_row(D):
+        for 0 <= j <= max_col(D):
             D[i,j] ← S[i,j]
 
 vector:
-    for 0 <= j < len(D):
+    for 0 <= j <= max_idx(D):
         D[j] ← S[j]
 ```
 
@@ -727,15 +736,15 @@ aextract.row vD,       aS[xIdx]
   | `011`     | `vbroadcast vD, vS[lane]`  | Vec    | Vec     | 源 lane    |
 ]
 
-`IS = 0` 时使用 5-bit 无符号立即数 `index5`；`IS = 1` 时使用标量寄存器 `xIdx` 的完整 64-bit 无符号值 `x[xIdx]`。`ainsert.row` 与 `aextract.row` 在 Vec 与 Acc 指定行之间按位搬运数据，要求 `len(v) == cols(a)` 且行号小于对应 `Acc` 的有效行数 `rows(a)`，否则触发 `CFG_USAGE_ERR`。
+`IS = 0` 时使用 5-bit 无符号立即数 `index5`；`IS = 1` 时使用标量寄存器 `xIdx` 的完整 64-bit 无符号值 `x[xIdx]`。`ainsert.row` 与 `aextract.row` 在 Vec 与 Acc 指定行之间按位搬运数据，要求 `max_idx(v) == max_col(a)` 且行号不大于对应 `Acc` 的 `max_row(a)`，否则触发 `CFG_USAGE_ERR`。
 
 ```text
 ainsert.row:
-    for 0 <= j < cols(aD):
+    for 0 <= j <= max_col(aD):
         aD[rd,j] ← vS[j]
 
 aextract.row:
-    for 0 <= j < cols(aS):
+    for 0 <= j <= max_col(aS):
         vD[j] ← aS[rs,j]
 ```
 
@@ -752,14 +761,14 @@ vbroadcast vD,        vS[xLane]
 
 `vinsert`（`funct3 = 010`）与 `vbroadcast`（`funct3 = 011`）共用 `ROW_LANE_MOVE` 编码（见 @row-move-acc），`IS = 0` 时使用 5-bit 无符号立即数 `index5`，`IS = 1` 时使用完整 64-bit 无符号值 `x[xLane]`。
 
-`vinsert` 将 `x[xS][31:0]` 写入 `vD` 的指定 lane，要求 `lane < len(vD)`；`vbroadcast` 将 `vS[lane]` 广播到 `vD` 的有效区域，要求 `lane < len(vS)`。索引越界触发 `CFG_USAGE_ERR`。
+`vinsert` 将 `x[xS][31:0]` 写入 `vD` 的指定 lane，要求 `lane <= max_idx(vD)`；`vbroadcast` 将 `vS[lane]` 广播到 `vD` 的有效区域，要求 `lane <= max_idx(vS)`。索引越界触发 `CFG_USAGE_ERR`。
 
 ```text
 vinsert:
     vD[lane] ← x[xS][31:0]
 
 vbroadcast:
-    for 0 <= j < len(vD):
+    for 0 <= j <= max_idx(vD):
         vD[j] ← vS[lane]
 ```
 
@@ -828,15 +837,15 @@ mma.nt.zero cD, tA, tB
 mma.nt.acc  cD, tA, tB
 ```
 
-要求 $op("cols")("tA") = op("cols")("tB") = K$，否则触发 `CFG_USAGE_ERR`。令 $M = op("rows")("tA")$、$N = op("rows")("tB")$。
+要求 $op("max_col")("tA") = op("max_col")("tB")$，否则触发 `CFG_USAGE_ERR`。令有效维度 $M = op("max_row")("tA") + 1$、$N = op("max_row")("tB") + 1$、$K = op("max_col")("tA") + 1$。
 
-`mma.nt.zero` 将 `cD` 置为 `valid = 1`，记录维度 `rows(cD) = M`、`cols(cD) = N`，并覆盖写入乘积结果。`mma.nt.acc` 要求 `valid(cD) == 1` 且 `rows(cD) == M`、`cols(cD) == N`（否则触发 `CFG_USAGE_ERR`），将乘积按 32-bit 截断回绕（`wrap32`）累加至 `cD`。
+`mma.nt.zero` 将 `cD` 置为 `valid = 1`，记录 `max_row(cD) = max_row(tA)`、`max_col(cD) = max_row(tB)`，并覆盖写入乘积结果。`mma.nt.acc` 要求 `valid(cD) == 1` 且 `max_row(cD) == max_row(tA)`、`max_col(cD) == max_row(tB)`（否则触发 `CFG_USAGE_ERR`），将乘积按 32-bit 截断回绕（`wrap32`）累加至 `cD`。
 
 ```text
-for 0 <= i < M:
-    for 0 <= j < N:
+for 0 <= i <= max_row(tA):
+    for 0 <= j <= max_row(tB):
         partial ← 0
-        for 0 <= k < K:
+        for 0 <= k <= max_col(tA):
             partial ← partial + sext(tA[i,k]) × sext(tB[j,k])
         if zero:
             cD[i,j] ← partial
@@ -855,14 +864,14 @@ vmma.nt.zero cD, tA[row], tB
 vmma.nt.acc  cD, tA[row], tB
 ```
 
-左操作数为 `tA` 的第 `row` 行（5-bit 无符号立即数），要求 `row < rows(tA)` 且 $op("cols")("tA") = op("cols")("tB") = K$，否则触发 `CFG_USAGE_ERR`。令 $N = op("rows")("tB")$。
+左操作数为 `tA` 的第 `row` 行（5-bit 无符号立即数），要求 `row <= max_row(tA)` 且 $op("max_col")("tA") = op("max_col")("tB")$，否则触发 `CFG_USAGE_ERR`。令 $N = op("max_row")("tB") + 1$、$K = op("max_col")("tA") + 1$。
 
-`vmma.nt.zero` 将 `cD` 置为 `valid = 1`，记录维度 `rows(cD) = 1`、`cols(cD) = N`，写入第 0 行结果。`vmma.nt.acc` 要求 `valid(cD) == 1` 且 `rows(cD) == 1`、`cols(cD) == N`，否则触发 `CFG_USAGE_ERR`。
+`vmma.nt.zero` 将 `cD` 置为 `valid = 1`，记录 `max_row(cD) = 0`、`max_col(cD) = max_row(tB)`，写入第 0 行结果。`vmma.nt.acc` 要求 `valid(cD) == 1` 且 `max_row(cD) == 0`、`max_col(cD) == max_row(tB)`，否则触发 `CFG_USAGE_ERR`。
 
 ```text
-for 0 <= j < N:
+for 0 <= j <= max_row(tB):
     partial ← 0
-    for 0 <= k < K:
+    for 0 <= k <= max_col(tA):
         partial ← partial + sext(tA[row,k]) × sext(tB[j,k])
     if zero:
         cD[0,j] ← partial
@@ -886,17 +895,17 @@ vdrain.f32  vD, cS
 
 `DRAIN` 位于 `q = 10`、`major4 = 0001`，使用 R 格式。`MV[27]` 选择目标类为 `Acc`（`0`）或 `Vec`（`1`），`rsv2[26:25]` 与 `rsv3[21:19]` 须置 0，`cS2[18:17]` 指定源寄存器 `c0..c3`，`funct3 = 011..111` 保留。`adrain.f32` 与 `vdrain.f32` 的 `Row5` 与 `vCol5` 字段须置 0。
 
-`DRAIN` 指令读取 `cS` 中的 `i32` 累加结果，经反量化或无 scale 转换得到 `f32` 后写入 `Acc` 或 `Vec`；导出操作不改变 `cS` 的数据、`valid` 标志与维度。所有变体均须满足以下条件，否则触发 `CFG_USAGE_ERR`：
+`DRAIN` 指令读取 `cS` 中的 `i32` 累加结果，经反量化或无 scale 转换得到 `f32` 后写入 `Acc` 或 `Vec`；导出操作不改变 `cS` 的数据、`valid` 标志与有效边界。所有变体均须满足以下条件，否则触发 `CFG_USAGE_ERR`：
 - 均要求 `valid(cS) == 1`。
-- `adrain*`（`MV = 0`）：要求 `rows(aD) == rows(cS)`、`cols(aD) == cols(cS)`；`adrain` 与 `adrain.add` 还要求 `len(vRow) == rows(cS)`、`len(vCol) == cols(cS)`。
-- `vdrain*`（`MV = 1`）：要求 `rows(cS) == 1`、`len(vD) == cols(cS)`；`vdrain` 与 `vdrain.add` 还要求 `len(vCol) == cols(cS)`。
+- `adrain*`（`MV = 0`）：要求 `max_row(aD) == max_row(cS)`、`max_col(aD) == max_col(cS)`；`adrain` 与 `adrain.add` 还要求 `max_idx(vRow) == max_row(cS)`、`max_idx(vCol) == max_col(cS)`。
+- `vdrain*`（`MV = 1`）：要求 `max_row(cS) == 0`、`max_idx(vD) == max_col(cS)`；`vdrain` 与 `vdrain.add` 还要求 `max_idx(vCol) == max_col(cS)`。
 
 合法 `funct3` 编码语义如下：
 - `adrain`（`000`）与 `adrain.add`（`001`）：先将 `cS[i,j]` 转为 `f32`，依次乘 `vRow[i]` 与 `vCol[j]`（两次乘法分别 RNE 舍入）；`.add` 再按 `f32` RNE 累加至 `aD[i,j]` 原值。
 
 ```text
-for 0 <= i < rows(aD):
-    for 0 <= j < cols(aD):
+for 0 <= i <= max_row(aD):
+    for 0 <= j <= max_col(aD):
         t   ← round_f32(f32(cS[i,j]) × vRow[i])
         val ← round_f32(t × vCol[j])
         if add:
@@ -909,7 +918,7 @@ for 0 <= i < rows(aD):
 
 ```text
 sRow ← decode_scalar(xRow)
-for 0 <= j < len(vD):
+for 0 <= j <= max_idx(vD):
     t   ← round_f32(f32(cS[0,j]) × sRow)
     val ← round_f32(t × vCol[j])
     if add:
@@ -947,7 +956,7 @@ tdequant.rows.f32 aD, tS, vScale
 
 `QNT` 位于 `q = 10`、`major4 = 0010`，使用 R 格式，`rsv5[21:17]` 须置 0。`qf3[27:25] = 000` 选择 `q8s32`，`funct3[24:22]` 取 `000` 选择 `aquant.rows.q8s32`、取 `001` 选择 `tdequant.rows.f32`，其余编码保留。
 
-`aquant.rows.q8s32` 将 `aS` 按 `f32` 解释，用每行 scale `vScale[i]` 量化为 `i8` 写入 `tD[i,:]`；`tdequant.rows.f32` 将 `tS` 按 `i8` 解释，按行反量化为 `f32` 写入 `aD[i,:]`。两者均要求目的与源有效行列数一致，且 `len(vScale) == rows(S)`，否则触发 `CFG_USAGE_ERR`。
+`aquant.rows.q8s32` 将 `aS` 按 `f32` 解释，用每行 scale `vScale[i]` 量化为 `i8` 写入 `tD[i,:]`；`tdequant.rows.f32` 将 `tS` 按 `i8` 解释，按行反量化为 `f32` 写入 `aD[i,:]`。两者均要求目的与源有效行列边界一致，且 `max_idx(vScale) == max_row(S)`，否则触发 `CFG_USAGE_ERR`。
 
 对第 $i$ 行的有效元素 $x_j = "aS"[i,j]$（令 $s = "vScale"[i]$），`q8s32` 量化函数定义如下：
 
@@ -990,12 +999,12 @@ vopx{.f32}  vD, vA, xS
 
 ```text
 matrix (aop):
-    for 0 <= i < rows(D):
-        for 0 <= j < cols(D):
+    for 0 <= i <= max_row(D):
+        for 0 <= j <= max_col(D):
             D[i,j] ← op(A[i,j], B[i,j])
 
 vector (vop):
-    for 0 <= j < len(D):
+    for 0 <= j <= max_idx(D):
         D[j] ← op(A[j], B[j])
 
 scalar (opx):
@@ -1012,7 +1021,7 @@ aopv.bycol{.f32} aD, aA, vS
 
 #rivet-encoding-figure(e-bcast-schema, caption: [向量广播格式 (E_BCAST, R)])
 
-`E_BCAST` 位于 `q = 00`、`major4 = 0001`，使用 R 格式。`rsv2[27:26]` 与 `rsv5[21:17]` 须置 0，`DIR` 选择按行（`0`）或按列（`1`）广播，`funct3` 选择 `add`（`000`）、`sub`（`001`）或 `mul`（`010`），`011..111` 保留。目的 `aD` 与源 `aA` 须为有效形状相同的 `Acc` 寄存器，向量源 `vS` 为 `Vec` 寄存器：`.byrow` 要求 `len(vS) == rows(aD)`，`.bycol` 要求 `len(vS) == cols(aD)`，不满足触发 `CFG_USAGE_ERR`。
+`E_BCAST` 位于 `q = 00`、`major4 = 0001`，使用 R 格式。`rsv2[27:26]` 与 `rsv5[21:17]` 须置 0，`DIR` 选择按行（`0`）或按列（`1`）广播，`funct3` 选择 `add`（`000`）、`sub`（`001`）或 `mul`（`010`），`011..111` 保留。目的 `aD` 与源 `aA` 须为有效形状相同的 `Acc` 寄存器，向量源 `vS` 为 `Vec` 寄存器：`.byrow` 要求 `max_idx(vS) == max_row(aD)`，`.bycol` 要求 `max_idx(vS) == max_col(aD)`，不满足触发 `CFG_USAGE_ERR`。
 
 #instruction-table(
   columns: (1.2fr, 0.45fr, 2.0fr, 2.15fr),
@@ -1030,13 +1039,13 @@ aopv.bycol{.f32} aD, aA, vS
 
 ```text
 byrow:
-    for 0 <= i < rows(D):
-        for 0 <= j < cols(D):
+    for 0 <= i <= max_row(D):
+        for 0 <= j <= max_col(D):
             D[i,j] ← op(A[i,j], S[i])
 
 bycol:
-    for 0 <= i < rows(D):
-        for 0 <= j < cols(D):
+    for 0 <= i <= max_row(D):
+        for 0 <= j <= max_col(D):
             D[i,j] ← op(A[i,j], S[j])
 ```
 
@@ -1217,7 +1226,7 @@ areduce.rows.absmax vD, aS
 
 `E_RED` 位于 `q = 00`、`major4 = 0101`，使用 R 格式，编码规则为 @reduce-areduce、@reduce-vreduce 与 @reduce-argmax 共用：`sel3 = {dom2, 0}`（`[25]` 须置 0），`dom2 = 01` 选择 `Acc` 行归约、`11` 选择 `Vec` 向量归约，`00` 与 `10` 保留；`rsv5[21:17]` 须置 0；`funct3` 为 `000`（`sum`）、`001`（`max`）、`010`（`sumsq`）、`011`（`argmax`）或 `100`（`absmax`，仅 `dom2 = 01` 合法），`101..111` 保留。单目的归约（`funct3 != 011`）的 `vVal5[16:12]` 须置 0。
 
-令源 `aS` 有效形状为 $R = op("rows")("aS")$、$C = op("cols")("aS")$，`areduce.rows.*` 要求 $op("len")("vD") = R$，否则触发 `CFG_USAGE_ERR`。各行按固定的相邻二叉树 `tree_reduce` 归约（每层从左到右合并相邻节点；节点数为奇数时，最右节点直接进入下一层）：
+`areduce.rows.*` 要求 $op("max_idx")("vD") = op("max_row")("aS")$，否则触发 `CFG_USAGE_ERR`。对每一有效行 $0 <= i <= op("max_row")("aS")$，取 `aS[i, 0..max_col(aS)]` 按固定的相邻二叉树 `tree_reduce` 归约（每层从左到右合并相邻节点；节点数为奇数时，最右节点直接进入下一层）：
 
 ```text
 tree_reduce(nodes, pair_op):
@@ -1259,7 +1268,7 @@ vreduce.max   vD, vS
 vreduce.sumsq vD, vS
 ```
 
-`vreduce` 对 `vS[0..len(vS)-1]` 执行 `tree_reduce`，再将标量结果写入 `vD` 的每个有效 lane（编码见 @reduce-areduce）：
+`vreduce` 对 `vS[0..max_idx(vS)]` 执行 `tree_reduce`，再将标量结果写入 `vD` 的每个有效 lane（编码见 @reduce-areduce）：
 
 #manual-table(
   columns: (1fr, 3fr),
@@ -1289,11 +1298,11 @@ vreduce.argmax      vIdx, vVal, vS
 
 `argmax_tree` 沿用 @reduce-areduce 的相邻二叉树，节点携带 `(index, value)`：两候选均为数值时取较大者，相等（含 `+0` 与 `-0`）时取较小索引；单侧为 NaN 取另一侧，两侧均为 NaN 保留左侧（全 NaN 时返回索引 0 与首个元素的 NaN 位模式）。
 
-`areduce.rows.argmax` 要求 `len(vIdx) == rows(aS)` 且 `len(vVal) == rows(aS)`，否则触发 `CFG_USAGE_ERR`：
+`areduce.rows.argmax` 要求 `max_idx(vIdx) == max_row(aS)` 且 `max_idx(vVal) == max_row(aS)`，否则触发 `CFG_USAGE_ERR`：
 
 ```text
-for 0 <= i < rows(aS):
-    (best_index, best_value) ← argmax_tree((j, aS[i,j]) for 0 <= j < cols(aS))
+for 0 <= i <= max_row(aS):
+    (best_index, best_value) ← argmax_tree((j, aS[i,j]) for 0 <= j <= max_col(aS))
     vIdx[i] ← best_index
     vVal[i] ← best_value
 ```
@@ -1301,10 +1310,10 @@ for 0 <= i < rows(aS):
 `vreduce.argmax` 将结果分别广播到 `vIdx` 和 `vVal` 的全部有效 lane：
 
 ```text
-(best_index, best_value) ← argmax_tree((j, vS[j]) for 0 <= j < len(vS))
-for 0 <= j < len(vIdx):
+(best_index, best_value) ← argmax_tree((j, vS[j]) for 0 <= j <= max_idx(vS))
+for 0 <= j <= max_idx(vIdx):
     vIdx[j] ← best_index
-for 0 <= j < len(vVal):
+for 0 <= j <= max_idx(vVal):
     vVal[j] ← best_value
 ```
 
@@ -1341,29 +1350,40 @@ for 0 <= j < len(vVal):
 
 = 指令集清单 <instructions>
 
-本章汇总全部 94 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RV64IM 规范。
+本章汇总全部 96 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RV64IM 规范。
+
+编码列按 bit 31 至 bit 0 排列，`0`/`1` 表示固定位或保留零位，`?` 下方标注对应操作数字段；逐元素与向量广播助记符省略 `.f32`。四种指令格式的通用位段模板如下：
+
+#manual-table(
+  columns: (0.45fr, 3.8fr),
+  inset: 3.5pt,
+  stroke: 0.35pt + luma(195),
+  caption: [指令格式编码模板],
+)[
+  | 格式  | 编码模板                                                                                                                                                      |
+  | :---: | :------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+  | R     | #format-bits(("????", "major4"), ("???", "sel3"), ("???", "funct3"), ("?????", "aux5"), ("?????", "src2"), ("?????", "src1"), ("?????", "dst"), ("??", "q"))  |
+  | M     | #format-bits(("0000", "major4"), ("???", "sel3"), ("???", "funct3"), ("??????????", "uimm10"), ("?????", "xBase"), ("?????", "D/S"), ("01", "q"))             |
+  | I     | #format-bits(("????", "major4"), ("??", "sel2"), ("???", "funct3"), ("????????????????", "imm16"), ("?????", "D/slot"), ("??", "q"))                          |
+  | Z     | #format-bits(("0111", "major4"), ("000", "rsv3"), ("???", "funct3"), ("00000 00000 00000 00000", "rsv20"), ("10", "q"))                                       |
+]
 
 == 标量、同步与配置
 
-#instruction-index(
-  columns: (1fr, 0.5fr, 2.2fr, 0.8fr),
-  caption: [同步与配置指令清单],
-)[
-  | 指令          | 格式  | 编码                                                                               | 章节          |
-  | :-----------: | :---: | :--------------------------------------------------------------------------------- | :------------ |
-  | `fence.mem`   | Z     | `0111 000 000 00000 00000 00000 00000 10`                                          | @scalar-sync  |
-  | `fence.all`   | Z     | `0111 000 001 00000 00000 00000 00000 10`                                          | @scalar-sync  |
-  | `kernel.end`  | Z     | `0111 000 010 00000 00000 00000 00000 10`                                          | @scalar-sync  |
-  | `mc.seti`     | I     | #operand-bits("0100 00 000 0000 ?????? ?????? ????? 10", "cols", "rows", "mcK")    | @cfg-seti     |
-  | `vc.seti`     | I     | #operand-bits("0100 01 000 0000000000 ?????? ????? 10", "len", "vcK")              | @cfg-seti     |
-  | `md.seti`     | I     | #operand-bits("0100 10 000 ???????????????? ????? 10", "stride", "mdK")            | @cfg-seti     |
-  | `md.seti.t`   | I     | #operand-bits("0100 10 001 ???????????????? ????? 10", "stride", "mdK")            | @cfg-seti     |
-  | `mc.setx`     | R     | #operand-bits("0101 000 000 00000 ????? ????? ????? 10", "xCols", "xRows", "mcK")  | @cfg-reg      |
-  | `vc.setx`     | R     | #operand-bits("0101 010 000 00000 00000 ????? ????? 10", "xLen", "vcK")            | @cfg-reg      |
-  | `md.setx`     | R     | #operand-bits("0101 100 000 00000 00000 ????? ????? 10", "xStride", "mdK")         | @cfg-reg      |
-  | `md.setx.t`   | R     | #operand-bits("0101 101 000 00000 00000 ????? ????? 10", "xStride", "mdK")         | @cfg-reg      |
-  | `bind.cfg`    | R     | #operand-bits("0110 ??0 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")    | @cfg-bind     |
-  | `bind.mem`    | R     | #operand-bits("0110 ??1 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")    | @cfg-bind     |
+#instruction-index(caption: [同步与配置指令清单])[
+  | 指令          | 格式  | 编码                                                                                   | 章节          |
+  | :-----------: | :---: | :------------------------------------------------------------------------------------- | :------------ |
+  | `fence.mem`   | Z     | `0111 000 000 00000 00000 00000 00000 10`                                              | @scalar-sync  |
+  | `fence.all`   | Z     | `0111 000 001 00000 00000 00000 00000 10`                                              | @scalar-sync  |
+  | `kernel.end`  | Z     | `0111 000 010 00000 00000 00000 00000 10`                                              | @scalar-sync  |
+  | `mc.seti`     | I     | #operand-bits("0100 00 000 000????? 000????? ????? 10", "max_col", "max_row", "mcK")   | @cfg-seti     |
+  | `vc.seti`     | I     | #operand-bits("0100 01 000 00000000000 ????? ????? 10", "max_idx", "vcK")              | @cfg-seti     |
+  | `md.seti`     | I     | #operand-bits("0100 10 000 ???????????????? ????? 10", "stride", "mdK")                | @cfg-seti     |
+  | `mc.setx`     | R     | #operand-bits("0101 000 000 00000 ????? ????? ????? 10", "xMaxCol", "xMaxRow", "mcK")  | @cfg-reg      |
+  | `vc.setx`     | R     | #operand-bits("0101 010 000 00000 00000 ????? ????? 10", "xMaxIdx", "vcK")             | @cfg-reg      |
+  | `md.setx`     | R     | #operand-bits("0101 100 000 00000 00000 ????? ????? 10", "xStride", "mdK")             | @cfg-reg      |
+  | `bind.cfg`    | R     | #operand-bits("0110 ??0 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")        | @cfg-bind     |
+  | `bind.mem`    | R     | #operand-bits("0110 ??1 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")        | @cfg-bind     |
 ]
 
 == 地址与访存
@@ -1373,6 +1393,8 @@ for 0 <= j < len(vVal):
   | :-------------: | :---: | :-------------------------------------------------------------------------------- | :----------- |
   | `tload`         | M     | #operand-bits("0000 000 000 ?????????? ????? ????? 01", "uimm10", "xBase", "tD")  | @mem-block   |
   | `tstore`        | M     | #operand-bits("0000 000 001 ?????????? ????? ????? 01", "uimm10", "xBase", "tS")  | @mem-block   |
+  | `tload.t`       | M     | #operand-bits("0000 000 100 ?????????? ????? ????? 01", "uimm10", "xBase", "tD")  | @transpose   |
+  | `tstore.t`      | M     | #operand-bits("0000 000 101 ?????????? ????? ????? 01", "uimm10", "xBase", "tS")  | @transpose   |
   | `aload`         | M     | #operand-bits("0000 010 000 ?????????? ????? ????? 01", "uimm10", "xBase", "aD")  | @mem-block   |
   | `astore`        | M     | #operand-bits("0000 010 001 ?????????? ????? ????? 01", "uimm10", "xBase", "aS")  | @mem-block   |
   | `vload`         | M     | #operand-bits("0000 110 000 ?????????? ????? ????? 01", "uimm10", "xBase", "vD")  | @mem-block   |
@@ -1384,7 +1406,7 @@ for 0 <= j < len(vVal):
 == 填充与搬运
 
 #instruction-index(caption: [填充与搬运指令清单])[
-  | 指令            | 格式  | 编码                                                                                | 章节           |
+  | 指令            | 格式  | 编码（31..0）                                                                       | 章节           |
   | :-------------: | :---: | :---------------------------------------------------------------------------------- | :------------- |
   | `afill`         | I     | #operand-bits("0001 01 000 ???????????????? ????? 01", "imm16", "aD")               | @fill-instr    |
   | `vfill`         | I     | #operand-bits("0001 11 000 ???????????????? ????? 01", "imm16", "vD")               | @fill-instr    |
@@ -1476,7 +1498,7 @@ for 0 <= j < len(vVal):
 ]
 
 #instruction-index(caption: [融合乘加与掩码指令清单])[
-  | 指令          | 格式  | 编码                                                                                     | 章节               |
+  | 指令                   | 格式  | 编码                                                                            | 章节               |
   | :-----------: | :---: | :--------------------------------------------------------------------------------------- | :----------------- |
   | `afmadd`      | R     | #operand-bits("0011 010 000 ????? ????? ????? ????? 00", "aC", "aB", "aA", "aD")         | @elementwise-fma   |
   | `vfmadd`      | R     | #operand-bits("0011 110 000 ????? ????? ????? ????? 00", "vC", "vB", "vA", "vD")         | @elementwise-fma   |
