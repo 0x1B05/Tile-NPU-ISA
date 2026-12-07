@@ -303,7 +303,6 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   | `BX`    | 第二源选择（`[25]`）：`0` 为同类寄存器 `B`，`1` 为 Scalar 寄存器 `xS`           |
   | `IS`    | 索引来源选择（`[25]`）：`0` 为 `index5` 立即数，`1` 为 Scalar 寄存器索引        |
   | `DIR`   | 广播方向（`[25]`）：`0` 为按行（`byrow`），`1` 为按列（`bycol`）                |
-  | `MV`    | `DRAIN` 目标类选择（`[27]`）：`0` 为 `adrain`（Acc），`1` 为 `vdrain`（Vec）    |
   | `BM`    | `CFG_BIND` 绑定目标（`[25]`）：`0` 绑定形状（`MC`/`VC`），`1` 绑定访存（`MD`）  |
   | `fmt3`  | `MMA` 输入格式（`[27:25]`）：`000` 为 `i8`，其余保留                            |
   | `qf3`   | `QNT` 量化格式（`[27:25]`）：`000` 为 `q8s32`，其余保留                         |
@@ -894,12 +893,12 @@ vdrain.add  vD, cS, vRow, vCol
 
 #rivet-encoding-figure(drain-schema, caption: [累加器导出格式 (DRAIN, R)])
 
-`DRAIN` 位于 `q = 10`、`major4 = 0001`，使用 R 格式。`MV[27]` 选择目标类为 `Acc`（`0`）或 `Vec`（`1`），`rsv2[26:25]` 与 `rsv3[21:19]` 须置 0，`cS2[18:17]` 指定源寄存器 `c0..c3`，`funct3 = 010..111` 保留。
+`DRAIN` 位于 `q = 10`、`major4 = 0001`，使用 R 格式，`sel3 = {dom2, 0}`（`[25]` 与 `rsv3[21:19]` 须置 0）。`dom2` 取 `10`（`adrain`，目的为 `Acc`）或 `11`（`vdrain`，目的为 `Vec`），`00` 与 `01` 保留；`cS2[18:17]` 指定源寄存器 `c0..c3`，`funct3 = 010..111` 保留。
 
 `DRAIN` 指令读取 `cS` 中的 `i32` 累加结果，经反量化得到 `f32` 后写入或累加至 `Acc` 或 `Vec`；导出操作不改变 `cS` 的数据、`valid` 标志与有效边界。所有变体均须满足以下条件，否则触发 `CFG_USAGE_ERR`：
 - 均要求 `valid(cS) == 1`。
-- `adrain` 与 `adrain.add`（`MV = 0`）：要求 `max_row(aD) == max_row(cS)`、`max_col(aD) == max_col(cS)`、`max_idx(vRow) == max_row(cS)`、`max_idx(vCol) == max_col(cS)`。
-- `vdrain` 与 `vdrain.add`（`MV = 1`）：要求 `max_row(cS) == 0`、`max_idx(vD) == max_col(cS)`、`max_idx(vCol) == max_col(cS)`；仅读取 `vRow[0]` 作为行 scale。
+- `adrain` 与 `adrain.add`（`dom2 = 10`）：要求 `max_row(aD) == max_row(cS)`、`max_col(aD) == max_col(cS)`、`max_idx(vRow) == max_row(cS)`、`max_idx(vCol) == max_col(cS)`。
+- `vdrain` 与 `vdrain.add`（`dom2 = 11`）：要求 `max_row(cS) == 0`、`max_idx(vD) == max_col(cS)`、`max_idx(vCol) == max_col(cS)`；仅读取 `vRow[0]` 作为行 scale。
 
 合法 `funct3` 编码语义如下：
 - `adrain`（`000`）与 `adrain.add`（`001`）：先将 `cS[i,j]` 转为 `f32`，依次乘 `vRow[i]` 与 `vCol[j]`（两次乘法分别 RNE 舍入）；`.add` 再按 `f32` RNE 累加至 `aD[i,j]` 原值。
@@ -1128,13 +1127,12 @@ $ D_p = op("round_f32")(A_p B_p + C_p) $
 ```asm
 amask.tail  aD, aS, xBounds, fill
 amask.tril  aD, aS, xDelta,  fill
-amask.triu  aD, aS, xDelta,  fill
 vmask.tail  vD, vS, xLen,    fill
 ```
 
 #rivet-encoding-figure(e-mask-schema, caption: [掩码填充格式 (E_MASK, R)])
 
-`E_MASK` 位于 `q = 00`、`major4 = 0100`，使用 R 格式。`dom2` 取 `10`（Acc）或 `11`（Vec），`00` 与 `01` 保留；`[25]` 须置 0；`funct3 = 000` 为尾部掩码（Acc 与 Vec），`001` 与 `010` 分别为下三角与上三角掩码（仅 Acc 合法，`dom2 != 10` 时触发 `ILLEGAL_INST`），`011..111` 保留；`xBound5[21:17]` 指定边界 Scalar 寄存器，`fill5[16:12]` 选择 `f32` 填充常量。
+`E_MASK` 位于 `q = 00`、`major4 = 0100`，使用 R 格式。`dom2` 取 `10`（Acc）或 `11`（Vec），`00` 与 `01` 保留；`[25]` 须置 0；`funct3 = 000` 为尾部掩码（Acc 与 Vec），`001` 为下三角掩码（仅 Acc 合法，`dom2 != 10` 时触发 `ILLEGAL_INST`），`010..111` 保留；`fill5[21:17]` 选择 `f32` 填充常量，`xBound5[16:12]` 指定边界 Scalar 寄存器。
 
 #instruction-table(
   columns: (1.05fr, 0.45fr, 2.35fr, 2.65fr),
@@ -1144,16 +1142,15 @@ vmask.tail  vD, vS, xLen,    fill
   | :-----------: | :---: | ---------------------------------------------------- | ------------------------------------------------- |
   | `amask.tail`  | R     | `D[i,j] = (i < nRows && j < nCols) ? S[i,j] : fill`  | 保留行列坐标分别小于 `nRows`、`nCols` 的源元素。  |
   | `amask.tril`  | R     | `D[i,j] = (j - i <= xDelta) ? S[i,j] : fill`         | 保留满足 $j - i <= x["xDelta"]$ 的源元素。        |
-  | `amask.triu`  | R     | `D[i,j] = (j - i >= xDelta) ? S[i,j] : fill`         | 保留满足 $j - i >= x["xDelta"]$ 的源元素。        |
   | `vmask.tail`  | R     | `D[j] = (j < xLen) ? S[j] : fill`                    | 保留索引小于 `x[xLen]` 的源元素。                 |
 ]
 
 边界操作数解释规则如下：
 - `amask.tail`：`x[xBounds]` 低 32 位为无符号 32-bit 行数 `nRows`，高 32 位为无符号 32-bit 列数 `nCols`。
 - `vmask.tail`：`x[xLen]` 按无符号 64-bit 整数（`u64`）解释。
-- `amask.tril` 与 `amask.triu`：`x[xDelta]` 按有符号 64-bit 整数（`s64`）解释；边界相等时保留元素（例如 `xDelta = 0` 时 `tril` 保留主对角线及其下方元素，`triu` 保留主对角线及其上方元素）。
+- `amask.tril`：`x[xDelta]` 按有符号 64-bit 整数（`s64`）解释；边界相等时保留元素（例如 `xDelta = 0` 时保留主对角线及其下方元素）。
 
-`fill5[16:12]` 编码与汇编常量记号如下：
+`fill5[21:17]` 编码与汇编常量记号如下：
 
 #manual-table(
   columns: (1fr, 1.3fr, 1.3fr),
@@ -1165,13 +1162,9 @@ vmask.tail  vD, vS, xLen,    fill
   | `00000`         | `+0.0`       | `+0.0`    |
   | `00001`         | `+1.0`       | `+1.0`    |
   | `00010`         | `-1.0`       | `-1.0`    |
-  | `00011`         | `+2.0`       | `+2.0`    |
-  | `00100`         | `-2.0`       | `-2.0`    |
-  | `00101`         | `+0.5`       | `+0.5`    |
-  | `00110`         | `-0.5`       | `-0.5`    |
-  | `00111`         | $+infinity$  | `+inf`    |
-  | `01000`         | $-infinity$  | `-inf`    |
-  | `01001..11111`  | 保留         | —         |
+  | `00011`         | $+infinity$  | `+inf`    |
+  | `00100`         | $-infinity$  | `-inf`    |
+  | `00101..11111`  | 保留         | —         |
 ]
 
 #example[
@@ -1348,7 +1341,7 @@ for 0 <= j <= max_idx(vVal):
 
 = 指令集清单 <instructions>
 
-本章汇总全部 94 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RV64IM 规范。
+本章汇总全部 93 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RV64IM 规范。
 
 编码列按 bit 31 至 bit 0 排列，`0`/`1` 表示固定位或保留零位，`?` 下方标注对应操作数字段；逐元素与向量广播助记符省略 `.f32`。四种指令格式的通用位段模板如下：
 
@@ -1429,10 +1422,10 @@ for 0 <= j <= max_idx(vVal):
   | `mma.nt.acc`          | R     | #operand-bits("0000 000 001 00000 ????? ????? ????? 10", "rtB", "ltA", "cD")          | @matrix-mma      |
   | `vmma.nt.zero`        | R     | #operand-bits("0000 000 010 ????? ????? ????? ????? 10", "row", "rtB", "ltA", "cD")   | @matrix-vmma-nt  |
   | `vmma.nt.acc`         | R     | #operand-bits("0000 000 011 ????? ????? ????? ????? 10", "row", "rtB", "ltA", "cD")   | @matrix-vmma-nt  |
-  | `adrain`              | R     | #operand-bits("0001 000 000 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain    |
-  | `adrain.add`          | R     | #operand-bits("0001 000 001 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain    |
-  | `vdrain`              | R     | #operand-bits("0001 100 000 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "vD")  | @matrix-drain    |
-  | `vdrain.add`          | R     | #operand-bits("0001 100 001 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "vD")  | @matrix-drain    |
+  | `adrain`              | R     | #operand-bits("0001 100 000 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain    |
+  | `adrain.add`          | R     | #operand-bits("0001 100 001 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain    |
+  | `vdrain`              | R     | #operand-bits("0001 110 000 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "vD")  | @matrix-drain    |
+  | `vdrain.add`          | R     | #operand-bits("0001 110 001 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "vD")  | @matrix-drain    |
   | `aquant.rows.q8s32`   | R     | #operand-bits("0010 000 000 00000 ????? ????? ????? 10", "vScale", "aS", "ltD")       | @quantization    |
   | `ltdequant.rows.f32`  | R     | #operand-bits("0010 000 001 00000 ????? ????? ????? 10", "vScale", "ltS", "aD")       | @quantization    |
 ]
@@ -1500,10 +1493,9 @@ for 0 <= j <= max_idx(vVal):
   | :-----------: | :---: | :--------------------------------------------------------------------------------------- | :----------------- |
   | `afmadd`      | R     | #operand-bits("0011 100 000 ????? ????? ????? ????? 00", "aC", "aB", "aA", "aD")         | @elementwise-fma   |
   | `vfmadd`      | R     | #operand-bits("0011 110 000 ????? ????? ????? ????? 00", "vC", "vB", "vA", "vD")         | @elementwise-fma   |
-  | `amask.tail`  | R     | #operand-bits("0100 100 000 ????? ????? ????? ????? 00", "xBounds", "fill", "aS", "aD")  | @elementwise-mask  |
-  | `amask.tril`  | R     | #operand-bits("0100 100 001 ????? ????? ????? ????? 00", "xDelta", "fill", "aS", "aD")   | @elementwise-mask  |
-  | `amask.triu`  | R     | #operand-bits("0100 100 010 ????? ????? ????? ????? 00", "xDelta", "fill", "aS", "aD")   | @elementwise-mask  |
-  | `vmask.tail`  | R     | #operand-bits("0100 110 000 ????? ????? ????? ????? 00", "xLen", "fill", "vS", "vD")     | @elementwise-mask  |
+  | `amask.tail`  | R     | #operand-bits("0100 100 000 ????? ????? ????? ????? 00", "fill", "xBounds", "aS", "aD")  | @elementwise-mask  |
+  | `amask.tril`  | R     | #operand-bits("0100 100 001 ????? ????? ????? ????? 00", "fill", "xDelta", "aS", "aD")   | @elementwise-mask  |
+  | `vmask.tail`  | R     | #operand-bits("0100 110 000 ????? ????? ????? ????? 00", "fill", "xLen", "vS", "vD")     | @elementwise-mask  |
 ]
 
 == 归约

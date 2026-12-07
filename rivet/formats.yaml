@@ -40,8 +40,8 @@ structures:
       31-28: {name: major4, description: major opcode}
       27-25: {name: sel3, description: "selector or 000"}
       24-22: {name: funct3, description: op select}
-      21-17: {name: aux5, description: "4th operand / {rsv3, cS2} / 0"}
-      16-12: {name: src2, description: "2nd src / index / fill / scale / N"}
+      21-17: {name: aux5, description: "4th operand / imm5 / {rsv3, cS2} / 0"}
+      16-12: {name: src2, description: "2nd src / xBound / index / scale / N"}
       11-7: {name: src1, description: "1st src / xBase / cfg reg"}
       6-2: {name: dst, description: "dst reg / cfg reg"}
       1-0:

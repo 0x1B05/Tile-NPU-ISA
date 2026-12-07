@@ -44,8 +44,8 @@ colors:
     "27-26": "196,186,209"
     "25": "230,230,230"
     "24-22": "192,200,210"
-    "21-17": "238,183,150"
-    "16-12": "240,214,148"
+    "21-17": "240,214,148"
+    "16-12": "238,183,150"
     "11-7": "163,200,177"
     "6-2": "167,199,200"
     "1-0": "222,184,203"
@@ -105,8 +105,8 @@ colors:
     "1-0": "222,184,203"
   drain:
     "31-28": "179,163,205"
-    "27": "196,186,209"
-    "26-25": "230,230,230"
+    "27-26": "196,186,209"
+    "25": "230,230,230"
     "24-22": "192,200,210"
     "21-19": "230,230,230"
     "18-17": "240,214,148"
@@ -240,9 +240,9 @@ structures:
       31-28: {name: major4, description: major opcode, values: {"0100": "E_MASK"}}
       27-26: {name: dom2, description: data domain (00/01 reserved), values: {"10": "Acc", "11": "Vec"}}
       25: {name: "0", description: must be 0}
-      24-22: {name: funct3, description: "op (011..111 reserved; tril/triu Acc only)", values: {"000": "tail", "001": "tril", "010": "triu"}}
-      21-17: {name: xBound5, description: "Scalar bound (xBounds/xLen/xDelta)"}
-      16-12: {name: fill5, description: "f32 constant (01001..11111 reserved)"}
+      24-22: {name: funct3, description: "op (010..111 reserved; tril Acc only)", values: {"000": "tail", "001": "tril"}}
+      21-17: {name: fill5, description: "f32 constant (00101..11111 reserved)"}
+      16-12: {name: xBound5, description: "Scalar bound (xBounds/xLen/xDelta)"}
       11-7: {name: S5, description: src reg}
       6-2: {name: D5, description: dst reg}
       1-0: {name: q, description: "space tag (00)"}
@@ -325,14 +325,14 @@ structures:
     bits: 32
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0001": "DRAIN"}}
-      27: {name: MV, description: "target domain", values: {"0": "adrain (Acc)", "1": "vdrain (Vec)"}}
-      26-25: {name: rsv2, description: must be 0}
+      27-26: {name: dom2, description: target domain (00/01 reserved), values: {"10": "adrain (Acc)", "11": "vdrain (Vec)"}}
+      25: {name: "0", description: must be 0}
       24-22: {name: funct3, description: "drain mode (010..111 reserved)", values: {"000": "set (dequant)", "001": "add (dequant+acc)"}}
       21-19: {name: rsv3, description: must be 0}
       18-17: {name: cS2, description: "MatC src c0..c3"}
       16-12: {name: vCol5, description: "col scale Vec f32"}
       11-7: {name: vRow5, description: "row scale Vec f32"}
-      6-2: {name: D5, description: "dst aD (MV=0) / vD (MV=1)"}
+      6-2: {name: D5, description: "dst aD (10) / vD (11)"}
       1-0: {name: q, description: "space tag (10)"}
   e-red:
     bits: 32
