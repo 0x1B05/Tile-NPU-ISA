@@ -782,20 +782,18 @@ vbroadcast:
   columns: (1.35fr, 0.45fr, 2.5fr, 2.35fr),
   caption: [矩阵乘、导出与量化指令],
 )[
-  | 指令                 | 格式  | 操作                                                                                 | 说明                                                |
-  | :------------------: | :---: | ------------------------------------------------------------------------------------ | --------------------------------------------------- |
-  | `mma.nt.zero`        | R     | $"cD"[m,n] = sum_k "tA"[m,k] times "tB"[n,k]$                                        | `i8` 矩阵乘，写入 `i32` `cD` 并记录维度 $(M, N)$。  |
-  | `mma.nt.acc`         | R     | $"cD"[m,n] += sum_k "tA"[m,k] times "tB"[n,k]$                                       | `i8` 矩阵乘，累加到已初始化的 `cD`。                |
-  | `vmma.nt.zero`       | R     | $"cD"[0,n] = sum_k "tA"[r,k] times "tB"[n,k]$                                        | Tile 行点积，写入 `cD` 并记录维度 $(1, N)$。        |
-  | `vmma.nt.acc`        | R     | $"cD"[0,n] += sum_k "tA"[r,k] times "tB"[n,k]$                                       | Tile 行点积，累加到已初始化的 `cD`。                |
-  | `adrain`             | R     | $"aD"[i,j] = op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$                   | 将 `cS` 反量化导出为 `f32` 写入 `Acc`。             |
-  | `adrain.add`         | R     | $"aD"[i,j] += op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$                  | 将 `cS` 反量化导出为 `f32` 并累加到 `Acc`。         |
-  | `adrain.f32`         | R     | $"aD"[i,j] = op("f32")("cS"[i,j])$                                                   | 将 `cS` 无 scale 转为 `f32` 导出至 `Acc`。          |
-  | `vdrain`             | R     | $"vD"[j] = op("f32")("cS"[0,j]) times op("decode_scalar")("xRow") times "vCol"[j]$   | 将 1 行 `cS` 反量化导出为 `f32` 写入 `Vec`。        |
-  | `vdrain.add`         | R     | $"vD"[j] += op("f32")("cS"[0,j]) times op("decode_scalar")("xRow") times "vCol"[j]$  | 将 1 行 `cS` 反量化导出为 `f32` 并累加到 `Vec`。    |
-  | `vdrain.f32`         | R     | $"vD"[j] = op("f32")("cS"[0,j])$                                                     | 将 1 行 `cS` 无 scale 转为 `f32` 导出至 `Vec`。     |
-  | `aquant.rows.q8s32`  | R     | $"tD"[i,j] = op("quant_q8s32")("aS"[i,j], "vScale"[i])$                              | 按行将 Acc 量化为 `q8s32` Tile。                    |
-  | `tdequant.rows.f32`  | R     | $"aD"[i,j] = op("f32")("tS"[i,j]) times "vScale"[i]$                                 | 按行将 Tile 反量化为 `f32` Acc。                    |
+  | 指令                 | 格式  | 操作                                                                 | 说明                                                |
+  | :------------------: | :---: | -------------------------------------------------------------------- | --------------------------------------------------- |
+  | `mma.nt.zero`        | R     | $"cD"[m,n] = sum_k "tA"[m,k] times "tB"[n,k]$                        | `i8` 矩阵乘，写入 `i32` `cD` 并记录维度 $(M, N)$。  |
+  | `mma.nt.acc`         | R     | $"cD"[m,n] += sum_k "tA"[m,k] times "tB"[n,k]$                       | `i8` 矩阵乘，累加到已初始化的 `cD`。                |
+  | `vmma.nt.zero`       | R     | $"cD"[0,n] = sum_k "tA"[r,k] times "tB"[n,k]$                        | Tile 行点积，写入 `cD` 并记录维度 $(1, N)$。        |
+  | `vmma.nt.acc`        | R     | $"cD"[0,n] += sum_k "tA"[r,k] times "tB"[n,k]$                       | Tile 行点积，累加到已初始化的 `cD`。                |
+  | `adrain`             | R     | $"aD"[i,j] = op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$   | 将 `cS` 反量化导出为 `f32` 写入 `Acc`。             |
+  | `adrain.add`         | R     | $"aD"[i,j] += op("f32")("cS"[i,j]) times "vRow"[i] times "vCol"[j]$  | 将 `cS` 反量化导出为 `f32` 并累加到 `Acc`。         |
+  | `vdrain`             | R     | $"vD"[j] = op("f32")("cS"[0,j]) times "vRow"[0] times "vCol"[j]$     | 将 `cS` 第 0 行反量化导出为 `f32` 写入 `Vec`。      |
+  | `vdrain.add`         | R     | $"vD"[j] += op("f32")("cS"[0,j]) times "vRow"[0] times "vCol"[j]$    | 将 `cS` 第 0 行反量化导出为 `f32` 并累加到 `Vec`。  |
+  | `aquant.rows.q8s32`  | R     | $"tD"[i,j] = op("quant_q8s32")("aS"[i,j], "vScale"[i])$              | 按行将 Acc 量化为 `q8s32` Tile。                    |
+  | `tdequant.rows.f32`  | R     | $"aD"[i,j] = op("f32")("tS"[i,j]) times "vScale"[i]$                 | 按行将 Tile 反量化为 `f32` Acc。                    |
 ]
 
 == 矩阵乘与点积（`MMA`）
@@ -884,21 +882,19 @@ for 0 <= j <= max_row(tB):
 ```asm
 adrain      aD, cS, vRow, vCol
 adrain.add  aD, cS, vRow, vCol
-adrain.f32  aD, cS
 
-vdrain      vD, cS, xRow, vCol
-vdrain.add  vD, cS, xRow, vCol
-vdrain.f32  vD, cS
+vdrain      vD, cS, vRow, vCol
+vdrain.add  vD, cS, vRow, vCol
 ```
 
 #rivet-encoding-figure(drain-schema, caption: [累加器导出格式 (DRAIN, R)])
 
-`DRAIN` 位于 `q = 10`、`major4 = 0001`，使用 R 格式。`MV[27]` 选择目标类为 `Acc`（`0`）或 `Vec`（`1`），`rsv2[26:25]` 与 `rsv3[21:19]` 须置 0，`cS2[18:17]` 指定源寄存器 `c0..c3`，`funct3 = 011..111` 保留。`adrain.f32` 与 `vdrain.f32` 的 `Row5` 与 `vCol5` 字段须置 0。
+`DRAIN` 位于 `q = 10`、`major4 = 0001`，使用 R 格式。`MV[27]` 选择目标类为 `Acc`（`0`）或 `Vec`（`1`），`rsv2[26:25]` 与 `rsv3[21:19]` 须置 0，`cS2[18:17]` 指定源寄存器 `c0..c3`，`funct3 = 010..111` 保留。
 
-`DRAIN` 指令读取 `cS` 中的 `i32` 累加结果，经反量化或无 scale 转换得到 `f32` 后写入 `Acc` 或 `Vec`；导出操作不改变 `cS` 的数据、`valid` 标志与有效边界。所有变体均须满足以下条件，否则触发 `CFG_USAGE_ERR`：
+`DRAIN` 指令读取 `cS` 中的 `i32` 累加结果，经反量化得到 `f32` 后写入或累加至 `Acc` 或 `Vec`；导出操作不改变 `cS` 的数据、`valid` 标志与有效边界。所有变体均须满足以下条件，否则触发 `CFG_USAGE_ERR`：
 - 均要求 `valid(cS) == 1`。
-- `adrain*`（`MV = 0`）：要求 `max_row(aD) == max_row(cS)`、`max_col(aD) == max_col(cS)`；`adrain` 与 `adrain.add` 还要求 `max_idx(vRow) == max_row(cS)`、`max_idx(vCol) == max_col(cS)`。
-- `vdrain*`（`MV = 1`）：要求 `max_row(cS) == 0`、`max_idx(vD) == max_col(cS)`；`vdrain` 与 `vdrain.add` 还要求 `max_idx(vCol) == max_col(cS)`。
+- `adrain` 与 `adrain.add`（`MV = 0`）：要求 `max_row(aD) == max_row(cS)`、`max_col(aD) == max_col(cS)`、`max_idx(vRow) == max_row(cS)`、`max_idx(vCol) == max_col(cS)`。
+- `vdrain` 与 `vdrain.add`（`MV = 1`）：要求 `max_row(cS) == 0`、`max_idx(vD) == max_col(cS)`、`max_idx(vCol) == max_col(cS)`；仅读取 `vRow[0]` 作为行 scale。
 
 合法 `funct3` 编码语义如下：
 - `adrain`（`000`）与 `adrain.add`（`001`）：先将 `cS[i,j]` 转为 `f32`，依次乘 `vRow[i]` 与 `vCol[j]`（两次乘法分别 RNE 舍入）；`.add` 再按 `f32` RNE 累加至 `aD[i,j]` 原值。
@@ -914,20 +910,17 @@ for 0 <= i <= max_row(aD):
             aD[i,j] ← val
 ```
 
-- `vdrain`（`000`）与 `vdrain.add`（`001`）：行 scale 取 `sRow = decode_scalar(xRow)`，其余与 `adrain` 相同，`.add` 将结果按 `f32` RNE 累加至 `vD[j]` 原值。
+- `vdrain`（`000`）与 `vdrain.add`（`001`）：行 scale 取 `vRow[0]`，其余与 `adrain` 相同，`.add` 将结果按 `f32` RNE 累加至 `vD[j]` 原值。
 
 ```text
-sRow ← decode_scalar(xRow)
 for 0 <= j <= max_idx(vD):
-    t   ← round_f32(f32(cS[0,j]) × sRow)
+    t   ← round_f32(f32(cS[0,j]) × vRow[0])
     val ← round_f32(t × vCol[j])
     if add:
         vD[j] ← round_f32(vD[j] + val)
     else:
         vD[j] ← val
 ```
-
-- `adrain.f32` 与 `vdrain.f32`（`010`）：无 scale 转为 `f32`（`round_f32(f32(cS[...]))`）并写入目的寄存器。
 
 #example[
   跨 $K$ 分组量化时，可交替使用 `c0`、`c1` 与 `adrain.add` 将各组反量化结果直接累加到同一 `f32` 目标寄存器 `a0`：
@@ -1431,10 +1424,8 @@ for 0 <= j <= max_idx(vVal):
   | `vmma.nt.acc`        | R     | #operand-bits("0000 000 011 ????? ????? ????? ????? 10", "row", "tB", "tA", "cD")     | @matrix-vmma-nt  |
   | `adrain`             | R     | #operand-bits("0001 000 000 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain    |
   | `adrain.add`         | R     | #operand-bits("0001 000 001 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "aD")  | @matrix-drain    |
-  | `adrain.f32`         | R     | #operand-bits("0001 000 010 000?? 00000 00000 ????? 10", "cS", "aD")                  | @matrix-drain    |
-  | `vdrain`             | R     | #operand-bits("0001 100 000 000?? ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain    |
-  | `vdrain.add`         | R     | #operand-bits("0001 100 001 000?? ????? ????? ????? 10", "cS", "vCol", "xRow", "vD")  | @matrix-drain    |
-  | `vdrain.f32`         | R     | #operand-bits("0001 100 010 000?? 00000 00000 ????? 10", "cS", "vD")                  | @matrix-drain    |
+  | `vdrain`             | R     | #operand-bits("0001 100 000 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "vD")  | @matrix-drain    |
+  | `vdrain.add`         | R     | #operand-bits("0001 100 001 000?? ????? ????? ????? 10", "cS", "vCol", "vRow", "vD")  | @matrix-drain    |
   | `aquant.rows.q8s32`  | R     | #operand-bits("0010 000 000 00000 ????? ????? ????? 10", "vScale", "aS", "tD")        | @quantization    |
   | `tdequant.rows.f32`  | R     | #operand-bits("0010 000 001 00000 ????? ????? ????? 10", "vScale", "tS", "aD")        | @quantization    |
 ]
@@ -1498,7 +1489,7 @@ for 0 <= j <= max_idx(vVal):
 ]
 
 #instruction-index(caption: [融合乘加与掩码指令清单])[
-  | 指令                   | 格式  | 编码                                                                            | 章节               |
+  | 指令          | 格式  | 编码                                                                                     | 章节               |
   | :-----------: | :---: | :--------------------------------------------------------------------------------------- | :----------------- |
   | `afmadd`      | R     | #operand-bits("0011 010 000 ????? ????? ????? ????? 00", "aC", "aB", "aA", "aD")         | @elementwise-fma   |
   | `vfmadd`      | R     | #operand-bits("0011 110 000 ????? ????? ????? ????? 00", "vC", "vB", "vA", "vD")         | @elementwise-fma   |
