@@ -164,7 +164,7 @@ NPU 指令按程序序使用当前绑定的配置寄存器确定有效区域与�
 
 除另有规定外，所有写入 `LT`、`RT`、`Acc` 或 `Vec` 的 NPU 指令仅更新目的寄存器的有效区域，有效区域之外的物理元素保持原值。除明确禁止寄存器同号的情形（如 `argmax` 要求 `vIdx != vVal`）外，指令的源寄存器与目的寄存器允许相同，其语义等价于先读取全部源操作数，再写入目的操作数。
 
-内存按字节寻址，采用小端序，地址按 64-bit 无符号整数计算，有效物理地址空间为平台定义的 `u48` 字节范围。标量访存遵循 RV64IM 规范，须按访问宽度自然对齐。NPU 访存仅访问有效区域覆盖的字节：`LT` 与 `RT` 按字节访问，无额外对齐约束；`Acc` 与 `Vec` 的整块访存及 `vload.gather` 均要求有效基址（整块访存为 `eff_addr`，`gather` 为 `x[xBase]`）与绑定 `MD` 的 `stride_bytes` 均为 4 字节对齐，否则在指令提交前同步触发 `NPU_MEM_MISALIGN` 异常。
+内存按字节寻址，采用小端序，地址按 64-bit 无符号整数计算，有效物理地址空间为平台定义的 `u48` 字节范围。标量访存遵循 RV64IM 规范，须按访问宽度自然对齐。NPU 访存仅访问有效区域覆盖的字节：`LT` 与 `RT` 按字节访问，无额外对齐约束；`Acc` 与 `Vec` 的整块访存及 `vload.gather` 均要求有效基址（整块访存为 `eff_addr`，`gather` 为 `x[xBase]`）与绑定 `MD` 的 `stride_bytes` 均为 4 字节对齐，否则在执行访存前触发 `NPU_MEM_MISALIGN` 异常。
 
 所有 NPU 访存指令（load、store 与 gather）之间按程序序保持读写一致。程序序在先的标量 store 写入的字节对程序序在后的 NPU load（含 gather）可见。若程序序在先的 NPU load（含 gather）后接地址重叠的标量 store，或程序序在先的 NPU store 后接地址重叠的标量 load 或 store，软件须在两者之间执行 `fence.mem` 或 `fence.all` 以保证程序序。
 
@@ -186,46 +186,50 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   | `ENTRY_PC`   | 64b   | Host RW  | kernel 入口地址（须 4 字节对齐）                                                  |
   | `STATUS`     | 32b   | Host R   | `[1:0]` 为运行态：`00 = IDLE`，`01 = RUNNING`，`10 = DONE`，`11 = FAULT`          |
   | `ERR_FLAGS`  | 32b   | Host R   | 32-bit 异常位图，各位置 1 后保持至下次 `START` 或 `RESET`；非零时进入 `FAULT` 态  |
-  | `ERR_PC`     | 64b   | Host R   | 首个同步异常指令的 `pc`；无同步异常时为 `0`                                       |
+  | `ERR_PC`     | 64b   | Host R   | 首个上报 `pc` 的异常指令地址（同步或 NPU 同步异常）；无此类异常时为 `0`           |
   | `ERR_ADDR`   | 64b   | Host R   | 首个访存异常对应的有效地址；无访存异常或异步异常未上报地址时为 `0`                |
 ]
 
 === `ERR_FLAGS` 异常位图
 
-`ERR_FLAGS` 为 32-bit 粘滞（sticky）异常位图，各位定义如下：
+`ERR_FLAGS` 为 32-bit 粘滞（sticky）异常位图，按字节划分为同步异常（`[7:0]`）、NPU 同步异常（`[15:8]`）、异步异常（`[23:16]`）与预留字节（`[31:24]`）：
 
 #rivet-flags-figure(err-flags-schema, caption: [ERR_FLAGS 32-bit 异常状态位图])
 
 #manual-table(
-  columns: (0.45fr, 1.55fr, 0.7fr, 3.3fr),
+  columns: (0.52fr, 1.5fr, 0.85fr, 3.13fr),
   caption: [ERR_FLAGS 异常位定义],
 )[
-  | 位        | 名称                   | 类型  | 触发条件                                                                                                                                                                      |
-  | :-------: | ---------------------- | :---: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `0`       | `INST_MISALIGN`        | 同步  | 取指、分支或跳转目标 `pc` 未按 4 字节对齐                                                                                                                                     |
-  | `1`       | `INST_FAULT`           | 同步  | 取指总线返回访问错误                                                                                                                                                          |
-  | `2`       | `ILLEGAL_INST`         | 同步  | 未分配编码、保留位非零、越界寄存器或配置编号（`a16..31`、`c4..31`、`mc/vc/md 8..31`、`bind` 范围越界）、`argmax` 目的同号（`vIdx == vVal`）或未实现的 RISC-V 扩展指令         |
-  | `3`       | `SCALAR_MEM_MISALIGN`  | 同步  | RV64IM 标量 load/store 地址未自然对齐                                                                                                                                         |
-  | `4`       | `SCALAR_MEM_FAULT`     | 同步  | RV64IM 标量 load/store 总线返回访问错误                                                                                                                                       |
-  | `5`       | `CFG_VALUE_ERR`        | 同步  | 标量写配置寄存器 `1..7` 的参数越界（`mc.setx`/`vc.setx` 参数高位 `[63:5] != 0`，或 `md.setx` 步长高位 `[63:32] != 0`）                                                        |
-  | `6`       | `CFG_USAGE_ERR`        | 同步  | NPU 指令执行前配置或状态校验失败，包括操作数形状不匹配、`gather` 索引长度不足、`*.acc` 或 `DRAIN` 读取未初始化 `cS`、`vdrain*` 源 `max_row(cS) != 0`、行号或 lane 索引越界等  |
-  | `7`       | `NPU_MEM_MISALIGN`     | 同步  | `Acc` 或 `Vec` 访存（含 `vload.gather`）的有效基址或绑定 `MD.stride_bytes` 未按 4 字节对齐                                                                                    |
-  | `8`       | `NPU_MEM_FAULT`        | 异步  | NPU 访存有效地址超出 `u48` / 平台范围，或外部访存总线返回错误                                                                                                                 |
-  | `9`       | `MXU_ERR`              | 异步  | 矩阵计算单元上报硬件执行错误                                                                                                                                                  |
-  | `10`      | `ECALL_STOP`           | 同步  | 执行 RV64IM `ecall`                                                                                                                                                           |
-  | `11`      | `EBREAK_STOP`          | 同步  | 执行 RV64IM `ebreak`                                                                                                                                                          |
-  | `12..31`  | `reserved`             | —     | 固定为 `0`                                                                                                                                                                    |
+  | 位        | 名称                   | 类型      | 触发条件                                                                                                                |
+  | :-------: | ---------------------- | :-------: | ----------------------------------------------------------------------------------------------------------------------- |
+  | `0`       | `INST_MISALIGN`        | 同步      | 取指、分支或跳转目标 `pc` 未按 4 字节对齐                                                                               |
+  | `1`       | `INST_FAULT`           | 同步      | 取指总线返回访问错误                                                                                                    |
+  | `2`       | `ILLEGAL_INST`         | 同步      | 未分配编码、保留位非零、越界寄存器或配置编号、`argmax` 目的同号（`vIdx == vVal`）或未实现的 RISC-V 扩展/系统指令        |
+  | `3`       | `SCALAR_MEM_MISALIGN`  | 同步      | RV64IM 标量 load/store 地址未自然对齐                                                                                   |
+  | `4`       | `SCALAR_MEM_FAULT`     | 同步      | RV64IM 标量 load/store 总线返回访问错误                                                                                 |
+  | `5`       | `EBREAK_STOP`          | 同步      | 执行 RV64IM `ebreak`                                                                                                    |
+  | `6..7`    | `reserved`             | —         | 固定为 `0`（预留同步异常位）                                                                                            |
+  | `8`       | `CFG_VALUE_ERR`        | NPU 同步  | 标量写配置寄存器 `1..7` 的参数越界（`mc.setx`/`vc.setx` 参数高位 `[63:5] != 0`，或 `md.setx` 步长高位 `[63:32] != 0`）  |
+  | `9`       | `CFG_USAGE_ERR`        | NPU 同步  | NPU 指令执行前配置或状态校验失败，包括操作数形状不匹配、`gather` 索引长度不足、行号或 lane 索引越界等                   |
+  | `10`      | `NPU_MEM_MISALIGN`     | NPU 同步  | `Acc` 或 `Vec` 访存（含 `vload.gather`）的有效基址或绑定 `MD.stride_bytes` 未按 4 字节对齐                              |
+  | `11..15`  | `reserved`             | —         | 固定为 `0`（预留 NPU 同步异常位）                                                                                       |
+  | `16`      | `NPU_MEM_FAULT`        | 异步      | NPU 访存有效地址超出 `u48` / 平台范围，或外部访存总线返回错误                                                           |
+  | `17`      | `MXU_ERR`              | 异步      | 矩阵计算单元上报硬件执行错误                                                                                            |
+  | `18..23`  | `reserved`             | —         | 固定为 `0`（预留异步异常位）                                                                                            |
+  | `24..31`  | `reserved`             | —         | 固定为 `0`（预留扩展字节）                                                                                              |
 ]
 
 === 运行生命周期与异常处理
 
 主机在 `IDLE`、`DONE` 或 `FAULT` 态下设置 `ENTRY_PC` 并向 `CTRL` 写入 `START` 后，硬件按启动状态表初始化架构状态并进入 `RUNNING` 态，从 `ENTRY_PC` 开始取指执行。程序执行 `kernel.end`（隐含 `fence.all`）并待全部在途 NPU 操作完成后，硬件进入 `DONE` 态并通知主机。
 
-`ERR_FLAGS[7:0]` 与 `[11:10]` 为同步异常。发生同步异常时，出错指令及其程序序之后的指令不提交，不产生架构状态或内存改变；硬件置位 `ERR_FLAGS` 中对应标志并将出错指令的 `pc` 写入 `ERR_PC`（访存类同步异常同时将出错有效地址写入 `ERR_ADDR`），停止取指，待此前已提交的在途操作完成后转入 `FAULT` 态并通知主机。
+`ERR_FLAGS[7:0]` 为同步异常。发生同步异常时，出错指令及其程序序之后的指令不提交，不产生架构状态或内存改变；硬件置位 `ERR_FLAGS` 中对应标志，并在 `ERR_PC` 尚未记录时写入出错指令的 `pc`（标量访存异常同时在 `ERR_ADDR` 尚未记录时写入出错有效地址），停止取指，待此前已提交的在途操作完成后转入 `FAULT` 态并通知主机。
 
-`ERR_FLAGS[9:8]` 为异步异常，在 NPU 指令异步执行期间上报，不保证对应特定 `pc`（不更新 `ERR_PC`）。发生异步异常时，硬件置位 `ERR_FLAGS` 中对应标志（多个并发异常按位累积；首个 `NPU_MEM_FAULT` 在 `ERR_ADDR` 尚未记录地址时写入故障地址），停止提交后续指令，待在途操作完成后转入 `FAULT` 态并通知主机。
+`ERR_FLAGS[15:8]` 为 NPU 同步异常，在 NPU 指令执行前校验配置、状态或访存对齐时检出，于 `fence.all` 或 `kernel.end` 完成前收敛。发生 NPU 同步异常时，出错的 NPU 指令及其程序序之后的 NPU 指令不执行、不修改 NPU 寄存器或内存，但不保证阻止程序序在后的标量指令先行提交；硬件置位 `ERR_FLAGS` 中对应标志，在 `ERR_PC` 尚未记录时写入出错指令的 `pc`（`NPU_MEM_MISALIGN` 同时在 `ERR_ADDR` 尚未记录时写入有效基址），停止取指与后续指令发射，待此前已发射的在途操作完成后转入 `FAULT` 态并通知主机。
 
-单条 NPU 指令同时满足多项异常条件时，按 `ILLEGAL_INST` > `CFG_VALUE_ERR` / `CFG_USAGE_ERR` > `NPU_MEM_MISALIGN` > `NPU_MEM_FAULT` 的顺序上报最高优先级项（`NPU_MEM_FAULT` 仅在地址计算阶段同步检出时参与该排序）。主机检测到 `STATUS == FAULT` 后可读取 `ERR_FLAGS`、`ERR_PC` 和 `ERR_ADDR` 定位故障，随后通过 `RESET` 或下一次 `START` 恢复运行。
+`ERR_FLAGS[23:16]` 为异步异常，在 NPU 指令异步执行期间上报，不保证对应特定 `pc`（不更新 `ERR_PC`）。发生异步异常时，硬件置位 `ERR_FLAGS` 中对应标志（首个 `NPU_MEM_FAULT` 在 `ERR_ADDR` 尚未记录时写入故障地址），停止提交后续指令，待在途操作完成后转入 `FAULT` 态并通知主机。
+
+多个并发异常在 `ERR_FLAGS` 中按位粘滞累积；`ERR_PC` 与 `ERR_ADDR` 分别锁存时间上首个上报的有效值。单条 NPU 指令同时满足多项异常条件时，按 `ILLEGAL_INST` > `CFG_VALUE_ERR` / `CFG_USAGE_ERR` > `NPU_MEM_MISALIGN` > `NPU_MEM_FAULT` 的顺序上报最高优先级项（`NPU_MEM_FAULT` 仅在地址计算阶段检出时参与该排序）。主机检测到 `STATUS == FAULT` 后可读取 `ERR_FLAGS`、`ERR_PC` 和 `ERR_ADDR` 定位故障，随后通过 `RESET` 或下一次 `START` 恢复运行。
 
 == 指令分类 <classification>
 
@@ -361,11 +365,11 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   columns: (1.1fr, 0.45fr, 4.6fr),
   caption: [同步与结束指令],
 )[
-  | 指令          | 格式  | 语义                                                                                                                                     |
-  | :-----------: | :---: | ---------------------------------------------------------------------------------------------------------------------------------------- |
-  | `fence.mem`   | Z     | 等待程序序在先的全部 NPU 访存（load、store 与 gather）完成，确保在先 load 已读完目标字节、在先 store 对后续标量访存及外部内存全局可见。  |
-  | `fence.all`   | Z     | 在 `fence.mem` 语义之上，进一步等待程序序在先的全部在途 NPU 指令执行完毕且可能触发的异步异常全部收敛，再继续执行后续指令。               |
-  | `kernel.end`  | Z     | 隐含 `fence.all`，待全部在途 NPU 操作完成后将 `STATUS` 置为 `DONE` 并停机通知主机。                                                      |
+  | 指令          | 格式  | 语义                                                                                                     |
+  | :-----------: | :---: | -------------------------------------------------------------------------------------------------------- |
+  | `fence.mem`   | Z     | 等待程序序在先的全部 NPU 访存完成。                                                                      |
+  | `fence.all`   | Z     | 在 `fence.mem` 语义之上，进一步等待程序序在先的全部在途 NPU 指令执行完毕且可能触发的 NPU 异常全部收敛。  |
+  | `kernel.end`  | Z     | 隐含 `fence.all`，待全部在途 NPU 操作完成后将 `STATUS` 置为 `DONE` 并停机通知主机。                      |
 ]
 
 #rivet-encoding-figure(sys-schema, caption: [同步与结束格式 (SYS, Z)])

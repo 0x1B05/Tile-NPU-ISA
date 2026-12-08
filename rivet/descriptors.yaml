@@ -1,4 +1,5 @@
 # Host-visible 32-bit sticky exception bitmap (ERR_FLAGS).
+# Byte-partitioned: [7:0] sync, [15:8] NPU sync, [23:16] async, [31:24] reserved.
 colors:
   err-flags:
     "0": "238,183,150"
@@ -6,27 +7,31 @@ colors:
     "2": "179,163,205"
     "3": "240,214,148"
     "4": "240,214,148"
-    "5": "163,200,177"
-    "6": "163,200,177"
-    "7": "167,199,200"
-    "8": "167,199,200"
-    "9": "192,200,210"
-    "10": "222,184,203"
-    "11": "222,184,203"
-    "31-12": "230,230,230"
+    "5": "222,184,203"
+    "7-6": "230,230,230"
+    "8": "163,200,177"
+    "9": "163,200,177"
+    "10": "163,200,177"
+    "15-11": "230,230,230"
+    "16": "192,200,210"
+    "17": "192,200,210"
+    "23-18": "230,230,230"
+    "31-24": "230,230,230"
 
 structures:
   err-flags:
     bits: 32
     ranges:
-      31-12: {name: reserved, description: must be 0}
-      11: {name: EB, description: "ebreak"}
-      10: {name: EC, description: "ecall"}
-      9: {name: MX, description: "mxu err"}
-      8: {name: NF, description: "npu mem fault"}
-      7: {name: NM, description: "npu mem misalign"}
-      6: {name: CU, description: "cfg usage err"}
-      5: {name: CV, description: "cfg value err"}
+      31-24: {name: reserved, description: "reserved (0)"}
+      23-18: {name: rsv6, description: "async reserved (0)"}
+      17: {name: MX, description: "mxu err"}
+      16: {name: NF, description: "npu mem fault"}
+      15-11: {name: rsv5, description: "npu sync reserved (0)"}
+      10: {name: NM, description: "npu mem misalign"}
+      9: {name: CU, description: "cfg usage err"}
+      8: {name: CV, description: "cfg value err"}
+      7-6: {name: rsv2, description: "sync reserved (0)"}
+      5: {name: EB, description: "ebreak"}
       4: {name: SF, description: "scalar mem fault"}
       3: {name: SM, description: "scalar mem misalign"}
       2: {name: II, description: "illegal inst"}
