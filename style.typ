@@ -29,6 +29,7 @@
 }
 
 #let callout(fill, accent, body) = block(
+  width: 100%,
   fill: fill,
   stroke: (left: 3pt + accent),
   inset: 9pt,
@@ -83,16 +84,48 @@
   )
 }
 
-// Markdown columns: Instruction | Format | Operation | Summary.
+// Markdown columns: 指令 | 格式 | 操作 | 说明.
 #let instruction-table = manual-table.with(
   columns: (2.1fr, 0.5fr, 2.5fr, 2.1fr),
   inset: 4pt,
   stroke: 0.35pt + luma(195),
 )
 
-// Markdown columns: Instruction | Format | Section.
+// Markdown columns: 指令 | 格式 | 编码（31..0） | 章节.
 #let instruction-index = manual-table.with(
-  columns: (2.4fr, 0.6fr, 2fr),
+  columns: (1.05fr, 0.45fr, 2.25fr, 0.75fr),
   inset: 3.5pt,
   stroke: 0.35pt + luma(195),
 )
+
+// Label each run of operand bits, including partial fields such as 000??.
+#let operand-bits(pattern, ..operands) = {
+  let labels = operands.pos()
+  let parts = pattern.matches(regex("\\?+|[^?]+"))
+  let index = 0
+  let line = for part in parts {
+    let bits = part.text
+    if bits.starts-with("?") {
+      let label = labels.at(index)
+      $limits(#raw(bits))_(#label)$
+      index += 1
+    } else {
+      raw(bits)
+    }
+  }
+  assert.eq(index, labels.len())
+  box(inset: (bottom: 6pt), line)
+}
+
+// Label explicit bit groups in format templates, e.g. ("0111", "major4").
+#let format-bits(..fields) = {
+  let items = fields.pos()
+  assert.eq(
+    items.map(((bits, _)) => bits.replace(" ", "").len()).sum(),
+    32,
+  )
+  box(
+    inset: (bottom: 6pt),
+    items.map(((bits, label)) => $limits(#raw(bits))_(#label)$).join([ ]),
+  )
+}

@@ -12,46 +12,33 @@
   ),
 ))
 
-#let tc-schema = load-schema(descriptors, "tc")
-#let ac-schema = load-schema(descriptors, "ac")
-#let vc-schema = load-schema(descriptors, "vc")
-#let tm-0-schema = load-schema(descriptors, "tm-0")
-#let tm-1-schema = load-schema(descriptors, "tm-1")
-#let tm-2-schema = load-schema(descriptors, "tm-2")
-#let am-1-schema = load-schema(descriptors, "am-1")
-#let vm-0-schema = load-schema(descriptors, "vm-0")
-#let vm-1-schema = load-schema(descriptors, "vm-1")
-#let vm-2-schema = load-schema(descriptors, "vm-2")
+#let err-flags-schema = load-schema(descriptors, "err-flags")
 
-#let fmt-r4-schema = load-schema(formats, "fmt-r4")
-#let fmt-r3-schema = load-schema(formats, "fmt-r3")
-#let fmt-r2-schema = load-schema(formats, "fmt-r2")
+#let fmt-r-schema = load-schema(formats, "fmt-r")
+#let fmt-m-schema = load-schema(formats, "fmt-m")
 #let fmt-i-schema = load-schema(formats, "fmt-i")
 #let fmt-z-schema = load-schema(formats, "fmt-z")
 
 #let cfg-seti-schema = load-schema(chapters, "cfg-seti")
-#let cfg-setx-schema = load-schema(chapters, "cfg-setx")
-#let cfg-get-schema = load-schema(chapters, "cfg-get")
-#let cfg-copy-setw-schema = load-schema(chapters, "cfg-copy-setw")
-#let cfg-getw-schema = load-schema(chapters, "cfg-getw")
-#let m-blk-schema = load-schema(chapters, "m-blk")
-#let m-gather-schema = load-schema(chapters, "m-gather")
+#let cfg-reg-schema = load-schema(chapters, "cfg-reg")
+#let cfg-bind-schema = load-schema(chapters, "cfg-bind")
+#let mem-block-schema = load-schema(chapters, "mem-block")
+#let mem-gather-schema = load-schema(chapters, "mem-gather")
 
-#let fill-imm-schema = load-schema(chapters, "fill-imm-instr")
+#let fill-instr-schema = load-schema(chapters, "fill-instr")
 #let reg-move-schema = load-schema(chapters, "reg-move")
 #let row-lane-move-schema = load-schema(chapters, "row-lane-move", deps: ("index-imm", "index-x"))
 #let mma-schema = load-schema(chapters, "mma")
-#let red-schema = load-schema(chapters, "red")
-#let vreduce-argmax-schema = load-schema(chapters, "vreduce-argmax")
-#let areduce-argmax-schema = load-schema(chapters, "areduce-argmax")
+#let drain-schema = load-schema(chapters, "drain")
+#let e-red-schema = load-schema(chapters, "e-red")
+#let e-red-argmax-schema = load-schema(chapters, "e-red-argmax")
 #let qnt-schema = load-schema(chapters, "qnt")
 #let sys-schema = load-schema(chapters, "sys")
 #let e-bin-schema = load-schema(chapters, "e-bin", deps: ("reg-b", "reg-x"))
 #let e-bcast-schema = load-schema(chapters, "e-bcast")
 #let e-unary-schema = load-schema(chapters, "e-unary")
-#let e-cmp-schema = load-schema(chapters, "e-cmp", deps: ("reg-b", "reg-x"))
-#let e-r4-schema = load-schema(chapters, "e-r4")
-#let e-mask-schema = load-schema(chapters, "e-mask", deps: ("fill-imm", "fill-x"))
+#let e-fma-schema = load-schema(chapters, "e-fma")
+#let e-mask-schema = load-schema(chapters, "e-mask")
 
 #let rivet-font = ("Tex Gyre Termes", "Noto Serif CJK SC")
 
@@ -72,8 +59,6 @@
   full-page: false,
 )
 
-#let rivet-compute-config = make-rivet-config(15, 25)
-#let rivet-desc-config = make-rivet-config(10, 28)
 #let rivet-encoding-config = make-rivet-config(26, 32)
 #let rivet-format-config = make-rivet-config(30, 30, margins: (28, 28, 28, 28))
 
@@ -96,11 +81,8 @@
   kind: "bits",
 )
 
-// Memory descriptors are shown as three 32-bit words.
-#let rivet-tm-figure(rows, caption: none) = schema-rows-figure(rivet-desc-config, rows, caption: caption)
-
-// Compute config register figures.
-#let rivet-c-figure(doc, caption: none) = schema-figure(rivet-compute-config, doc, caption: caption)
+// Wide 1-bit flag register figures.
+#let rivet-flags-figure(doc, caption: none) = schema-figure(rivet-encoding-config, doc, caption: caption)
 
 // Per-family encoding figures in body chapters.
 #let rivet-encoding-figure(doc, caption: none) = schema-figure(rivet-encoding-config, doc, caption: caption)

@@ -1,106 +1,39 @@
-# Config registers and memory descriptors: TC/AC (32-bit), VC (32-bit),
-# TM/AM/VM (96-bit, split into three 32-bit words).
+# Host-visible 32-bit sticky exception bitmap (ERR_FLAGS).
+# Byte-partitioned: [7:0] sync, [15:8] NPU sync, [23:16] async, [31:24] reserved.
 colors:
-  tc:
-    "7-0": "240,214,148"
-    "15-8": "238,183,150"
-    "19-16": "163,200,177"
-    "22-20": "192,200,210"
-    "24-23": "196,186,209"
-    "31-25": "230,230,230"
-  ac:
-    "7-0": "240,214,148"
-    "15-8": "238,183,150"
-    "19-16": "163,200,177"
-    "22-20": "192,200,210"
-    "31-23": "230,230,230"
-  vc:
-    "7-0": "240,214,148"
-    "11-8": "163,200,177"
-    "31-12": "230,230,230"
-  vm-0:
-    "31-0": "240,214,148"
-  vm-1:
-    "47-32": "240,214,148"
-    "55-48": "163,200,177"
-    "63-56": "230,230,230"
-  vm-2:
-    "95-64": "238,183,150"
-  tm-0:
-    "31-0": "240,214,148"
-  tm-1:
-    "47-32": "240,214,148"
-    "55-48": "163,200,177"
-    "59-56": "192,200,210"
-    "63-60": "230,230,230"
-  tm-2:
-    "95-64": "238,183,150"
-  am-1:
-    "47-32": "240,214,148"
-    "55-48": "163,200,177"
-    "63-56": "230,230,230"
+  err-flags:
+    "0": "238,183,150"
+    "1": "238,183,150"
+    "2": "179,163,205"
+    "3": "240,214,148"
+    "4": "240,214,148"
+    "5": "222,184,203"
+    "7-6": "230,230,230"
+    "8": "163,200,177"
+    "9": "163,200,177"
+    "10": "163,200,177"
+    "15-11": "230,230,230"
+    "16": "192,200,210"
+    "17": "192,200,210"
+    "23-18": "230,230,230"
+    "31-24": "230,230,230"
 
 structures:
-  tc:
+  err-flags:
     bits: 32
     ranges:
-      31-25: {name: reserved, description: must be 0}
-      24-23: {name: reserved, description: must be 0}
-      22-20: {name: lo, description: layout, values: {"0": "row_major", "1-7": "reserved"}}
-      19-16: {name: dt, description: "element type (others reserved)", values: {"0000": "i8", "0001": "u8"}}
-      15-8: {name: cols, description: valid cols}
-      7-0: {name: rows, description: valid rows}
-  ac:
-    bits: 32
-    ranges:
-      31-23: {name: reserved, description: must be 0}
-      22-20: {name: lo, description: layout, values: {"0": "row_major", "1-7": "reserved"}}
-      19-16: {name: dt, description: "element type (others reserved)", values: {"0010": "i32", "0011": "u32", "0100": "f32"}}
-      15-8: {name: cols, description: valid cols}
-      7-0: {name: rows, description: valid rows}
-  vc:
-    bits: 32
-    ranges:
-      31-12: {name: reserved}
-      11-8: {name: dt, description: "element type (others reserved)", values: {"0010": "i32", "0011": "u32", "0100": "f32"}}
-      7-0: {name: len, description: valid len}
-  tm-0:
-    bits: 32
-    ranges:
-      31-0: {name: base_lo, description: "base_addr [31:0]"}
-  tm-1:
-    bits: 32
-    start: 32
-    ranges:
-      63-60: {name: reserved}
-      59-56: {name: tf, description: transform, values: {"0": "normal", "1": "transpose", "2-15": "reserved"}}
-      55-48: {name: flags, description: "[1:0] = inc_mode: post-access base_addr increment", values: {"0": "inc: none", "1": "inc: memory rows", "2": "inc: memory cols", "3-255": "reserved"}}
-      47-32: {name: base_hi, description: "base_addr [47:32]"}
-  tm-2:
-    bits: 32
-    start: 64
-    ranges:
-      95-64: {name: row_stride_bytes, description: "signed, in bytes"}
-  am-1:
-    bits: 32
-    start: 32
-    ranges:
-      63-56: {name: reserved}
-      55-48: {name: flags, description: "[1:0] = inc_mode: post-access base_addr increment", values: {"0": "inc: none", "1": "inc: memory rows", "2": "inc: memory cols", "3-255": "reserved"}}
-      47-32: {name: base_hi, description: "base_addr [47:32]"}
-  vm-0:
-    bits: 32
-    ranges:
-      31-0: {name: base_lo, description: "base_addr [31:0]"}
-  vm-1:
-    bits: 32
-    start: 32
-    ranges:
-      63-56: {name: reserved}
-      55-48: {name: flags, description: "[0] = inc: post-access base_addr increment (len x stride)", values: {"0": "inc: none", "1": "inc: on", "2-255": "reserved"}}
-      47-32: {name: base_hi, description: "base_addr [47:32]"}
-  vm-2:
-    bits: 32
-    start: 64
-    ranges:
-      95-64: {name: stride_bytes, description: "signed, in bytes"}
+      31-24: {name: reserved, description: "reserved (0)"}
+      23-18: {name: rsv6, description: "async reserved (0)"}
+      17: {name: MX, description: "mxu err"}
+      16: {name: NF, description: "npu mem fault"}
+      15-11: {name: rsv5, description: "npu sync reserved (0)"}
+      10: {name: NM, description: "npu mem misalign"}
+      9: {name: CU, description: "cfg usage err"}
+      8: {name: CV, description: "cfg value err"}
+      7-6: {name: rsv2, description: "sync reserved (0)"}
+      5: {name: EB, description: "ebreak"}
+      4: {name: SF, description: "scalar mem fault"}
+      3: {name: SM, description: "scalar mem misalign"}
+      2: {name: II, description: "illegal inst"}
+      1: {name: IF, description: "inst fault"}
+      0: {name: IM, description: "inst misalign"}
