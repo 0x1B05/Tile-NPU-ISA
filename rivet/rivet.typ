@@ -34,6 +34,7 @@
 #let e-red-argmax-schema = load-schema(chapters, "e-red-argmax")
 #let qnt-schema = load-schema(chapters, "qnt")
 #let sys-schema = load-schema(chapters, "sys")
+#let sys-ticket-schema = load-schema(chapters, "sys-ticket")
 #let e-bin-schema = load-schema(chapters, "e-bin", deps: ("reg-b", "reg-x"))
 #let e-bcast-schema = load-schema(chapters, "e-bcast")
 #let e-unary-schema = load-schema(chapters, "e-unary")

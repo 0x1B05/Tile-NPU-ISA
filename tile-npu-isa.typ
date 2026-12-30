@@ -41,7 +41,7 @@
   | `S`                          | 单源寄存器、store 源寄存器、广播向量源或累加器源 `cS`                             |
   | `C`                          | 融合乘加的加数寄存器，对应 `aC` 或 `vC`                                           |
   | `imm`                        | 立即数                                                                            |
-  | `xS`、`xBase`                | Scalar 源寄存器编号                                                               |
+  | `xD`、`xS`、`xBase`          | Scalar 目的寄存器、源寄存器或访存基址寄存器编号                                   |
   | `x[r]`                       | Scalar 寄存器 `r` 的 64-bit 值                                                    |
   | `xBounds`、`xLen`、`xDelta`  | 掩码边界操作数：打包行列数、有效长度或有符号对角线偏移                            |
   | `[i,j]`、`[j]`、`[p]`        | 矩阵元素坐标、向量 lane 索引、矩阵与向量通用元素坐标                              |
@@ -80,11 +80,11 @@ Tile NPU 是面向二维矩阵块（Tile）与一维向量计算的处理器架�
 
 == 架构状态 <model>
 
-单个 Tile NPU 硬件线程（hart）的架构状态由程序计数器 `pc`、六类数据寄存器、三组共享配置寄存器及寄存器绑定表构成。
+单个 Tile NPU 硬件线程（hart）的架构状态由程序计数器 `pc`、六类数据寄存器、三组共享配置寄存器、寄存器绑定表、片内共享通信存储（Shared SPM）及异步同步序号状态构成。
 
 === 数据寄存器
 
-架构定义六类数据寄存器：`LT`、`RT`、`Vec` 和 `Scalar` 各 32 个，`Acc` 为 16 个，`MatC` 为 4 个。其中 `LT` 与 `RT` 为 8-bit 元素二维寄存器，`Acc` 与 `MatC` 为 32-bit 元素二维寄存器（最大维度均为 $32 times 32$）；`Vec` 为 32-bit 元素一维向量寄存器（最大 32 lane）；`Scalar` 为 64-bit 通用标量寄存器，由标量指令（RV64IM、Zifencei 与 Zicbom）操作（见 @scalar-sync），其中 `x0` 恒为 0，其余五类寄存器由本手册定义的 NPU 指令操作。
+架构定义六类数据寄存器：`LT`、`RT`、`Vec` 和 `Scalar` 各 32 个，`Acc` 为 16 个，`MatC` 为 4 个。其中 `LT` 与 `RT` 为 8-bit 元素二维寄存器，`Acc` 与 `MatC` 为 32-bit 元素二维寄存器（最大维度均为 $32 times 32$）；`Vec` 为 32-bit 元素一维向量寄存器（最大 32 lane）；`Scalar` 为 64-bit 通用标量寄存器（其中 `x0` 恒为 0），主要由标量指令（RV64IM、Zifencei 与 Zicbom）操作，并作为 NPU 指令的访存基址、标量操作数或同步序号目的寄存器（如 `mark.spm`，见 @scalar-sync）；其余五类寄存器由本手册定义的 NPU 指令操作。
 
 #manual-table(
   columns: (1.0fr, 1fr, 1.8fr, 3fr),
@@ -121,6 +121,14 @@ NPU 指令按程序序使用当前绑定的配置寄存器确定有效区域与�
 
 数据寄存器绑定 `md0` 时，访存按指令所属寄存器类自动采用上表默认连续步长（`LT` 与 `RT` 为 32 B、`Acc` 为 128 B、`Vec` 为 4 B）。`MD` 中的 `stride_bytes` 用于确定访存指令的元素地址映射，具体地址计算与转置访存规则见 @memory。
 
+=== 共享通信存储与同步状态
+
+架构在核内提供一块容量为 16 KiB 的共享通信存储（Shared Scratchpad Memory，简称 Shared SPM），映射在固定物理地址区间 `0x4000_0000 ~ 0x4000_3FFF`。该区域不可缓存且不可取指，对标量侧与 NPU 后端均直接可见，双方通过常规访存指令按物理地址直接读写，不经过标量数据缓存。
+
+为支持共享通信存储的细粒度异步同步，架构维护两个 64-bit 无符号单调递增序号状态（由 `mark.spm` 与 `wait.spm` 访问，见 @sys-spm-sync）：
+- `next_ticket`：下一次 `mark.spm` 将分配的同步序号，复位与启动时初始化为 `1`。
+- `completed_ticket`：已按前缀连续完成其关联共享通信存储访存的最高同步序号，复位与启动时初始化为 `0`。
+
 === 复位与启动状态
 
 硬件复位（`RESET`）及主机启动 kernel（`START`）后，各架构状态按如下规则初始化：
@@ -139,6 +147,8 @@ NPU 指令按程序序使用当前绑定的配置寄存器确定有效区域与�
   | `mc1..mc7`、`vc1..vc7`                          | 全部置 1（最大有效下标为 `31`，即默认满尺寸）    |
   | `md1..md7`                                      | 全部清零（`stride_bytes = 0`）                   |
   | 绑定表                                          | 所有 `LT`、`RT`、`Acc`、`Vec` 均绑定至 `(0, 0)`  |
+  | 共享通信存储（Shared SPM）                      | 未定义（软件须先写后读）                         |
+  | `next_ticket`、`completed_ticket`               | `next_ticket = 1`，`completed_ticket = 0`        |
   | `ERR_FLAGS`、`ERR_PC`、`ERR_ADDR`               | 全部清零（`0`）                                  |
   | `STATUS`                                        | 复位后为 `IDLE`；启动后为 `RUNNING`              |
 ]
@@ -166,7 +176,45 @@ NPU 指令按程序序使用当前绑定的配置寄存器确定有效区域与�
 
 内存按字节寻址，采用小端序，地址按 64-bit 无符号整数计算，有效物理地址空间为平台定义的 `u48` 字节范围。标量访存遵循 RV64IM 规范，须按访问宽度自然对齐；Zicbom 缓存块管理指令按缓存块粒度操作，无地址对齐约束。NPU 访存仅访问有效区域覆盖的字节：`LT` 与 `RT` 按字节访问，无额外对齐约束；`Acc` 与 `Vec` 的整块访存及 `vload.gather` 均要求有效基址（整块访存为 `eff_addr`，`gather` 为 `x[xBase]`）与绑定 `MD` 的 `stride_bytes` 均为 4 字节对齐，否则在执行访存前触发 `NPU_MEM_MISALIGN` 异常。
 
-所有 NPU 访存指令（load、store 与 gather）之间按程序序保持读写一致。程序序在先的标量 store 写入的字节对程序序在后的 NPU load（含 gather）可见。若程序序在先的 NPU load（含 gather）后接地址重叠的标量 store，或程序序在先的 NPU store 后接地址重叠的标量 load 或 store，软件须在两者之间执行 `fence.mem` 或 `fence.all` 以保证程序序。此外，软件可通过 Zicbom 扩展指令（见 @scalar-sync）按缓存块粒度显式管理标量数据缓存。
+物理地址空间按缓存属性与访问权限划分为以下区域：
+
+#manual-table(
+  columns: (1.2fr, 1.8fr, 1.5fr, 1.3fr, 0.78fr, 0.72fr),
+  caption: [物理地址空间划分],
+)[
+  | 地址区域                                  | 物理地址范围                                          | 标量访问            | NPU 访问                           | 可缓存  | 可执行  |
+  | ----------------------------------------- | ----------------------------------------------------- | ------------------- | ---------------------------------- | :-----: | :-----: |
+  | 共享通信存储 #linebreak() （Shared SPM）  | `0x4000_0000 ~` #linebreak() `0x4000_3FFF`（16 KiB）  | 直接访问            | 直接访问                           | 否      | 否      |
+  | 可缓存主存                                | 平台定义 #linebreak() （典型 `0x8000_0000` 起）       | 经标量数据缓存      | 直接访问主存                       | 仅标量  | 是      |
+  | 外设寄存器 #linebreak() （MMIO）          | 平台定义                                              | 非缓存直接访问      | 禁止 #linebreak() `NPU_MEM_FAULT`  | 否      | 否      |
+  | 未映射区域                                | 其余地址                                              | `SCALAR_MEM_FAULT`  | `NPU_MEM_FAULT`                    | —       | 否      |
+]
+
+单条 NPU 访存指令（含整块访存、转置访存与 gather 加载）覆盖的全部有效字节须完全落入同一可访问区域内（全部位于共享通信存储，或全部位于可缓存主存），不得跨区域或访问外设/未映射区域，否则触发 `NPU_MEM_FAULT`。从不可执行或未映射区域（含共享通信存储与 MMIO）取指触发同步 `INST_FAULT`。
+
+所有 NPU 访存指令（load、store 与 gather）之间按程序序保持读写一致。标量侧与 NPU 侧之间的可见性与同步规则按地址区域的缓存属性区分：
+
+- *共享通信存储（不可缓存）*：标量侧与 NPU 后端均直接访问该部件，不经过标量数据缓存。程序序在先的标量访存（load 或 store）在程序序在后的 NPU 访存执行前完成，因此标量 store 对后续 NPU load 直接可见，标量 load 亦不会被后续 NPU store 提前覆盖。若程序序在先的 NPU 访存（load、store 或 gather）后接地址重叠的标量访存，软件须在两者之间执行 `mark.spm` 与 `wait.spm`（或 `fence.mem`、`fence.all`）以保证可见性与复用安全；未同步的并发冲突访问属于数据竞争，其读写顺序未定义。
+- *可缓存主存（写回型缓存，无硬件一致性）*：标量侧通过私有写回型（Write-Back）数据缓存访问主存，NPU 后端直接访问主存，架构不提供标量数据缓存与 NPU 之间的硬件缓存一致性，须由软件结合 Zicbom 指令与全局访存栅栏显式维护：
+  - 标量 store 后接 NPU load（含 gather）：软件须在 NPU load 之前对涉及的缓存块执行 `cbo.clean` 或 `cbo.flush` 将脏数据写回主存；上述指令完成后写回的数据即对后续 NPU load 可见。
+  - NPU store 后接标量访存（load 或 store）：软件须在 NPU store 之前确保重叠缓存块不含标量脏数据（若此前由标量修改过，须先执行 `cbo.flush`，并避免同缓存块内的伪共享写入），在 NPU store 之后执行 `fence.mem` 或 `fence.all`，随后对涉及的缓存块执行 `cbo.inval` 再由标量读写。
+  - NPU load（含 gather）后接地址重叠的标量 store：软件须先执行 `fence.mem` 或 `fence.all` 待 NPU 读取完成后，再由标量写入重叠字节。
+
+#manual-table(
+  columns: (1.45fr, 1.75fr, 3.4fr),
+  caption: [内存可见性与同步要求],
+)[
+  | 存储区域                                  | 访问方向               | 软件同步与缓存维护要求                                                                                   |
+  | ----------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------- |
+  | 共享通信存储 #linebreak() （不可缓存）    | 标量访存 → NPU 访存    | 无需额外同步（按程序序直接可见）                                                                         |
+  | 共享通信存储 #linebreak() （不可缓存）    | NPU 访存 → 标量访存    | 地址重叠时执行 `mark.spm` + `wait.spm`（或 `fence.mem` / `fence.all`）                                   |
+  | 可缓存主存 #linebreak() （无硬件一致性）  | 标量 store → NPU load  | 对涉及缓存块执行 `cbo.clean` 或 `cbo.flush`                                                              |
+  | 可缓存主存 #linebreak() （无硬件一致性）  | NPU store → 标量访存   | 写前避免重叠缓存块存在脏数据（必要时先 `cbo.flush`）；写后执行 `fence.mem` / `fence.all` 与 `cbo.inval`  |
+  | 可缓存主存 #linebreak() （无硬件一致性）  | NPU load → 标量 store  | 地址重叠时执行 `fence.mem` / `fence.all` 后再写入                                                        |
+  | 任一可访问区域                            | NPU 访存 ↔ NPU 访存    | 无需额外同步（硬件维持程序序读写一致）                                                                   |
+]
+
+在取指与主机边界上：标量 store 修改指令内存后须执行 `fence.i` 保证对后续取指可见（写回型缓存实现须先将相关脏数据写回后再失效指令缓存）；NPU store 修改指令内存后须先执行 `fence.mem` / `fence.all`，再执行 `fence.i`。主机通过 `START` 启动新 kernel 时，主机对主存的预先写入对新 kernel 的取指与标量访存可见；程序执行 `kernel.end` 时，硬件在进入 `DONE` 态前隐含执行 `fence.all` 并将标量数据缓存中的脏数据写回主存，使全部标量与 NPU 写入对主机可见。
 
 == 异常模型与主机交互 <exception-model>
 
@@ -200,28 +248,28 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   columns: (0.52fr, 1.5fr, 0.85fr, 3.13fr),
   caption: [ERR_FLAGS 异常位定义],
 )[
-  | 位        | 名称                   | 类型      | 触发条件                                                                                                                |
-  | :-------: | ---------------------- | :-------: | ----------------------------------------------------------------------------------------------------------------------- |
-  | `0`       | `INST_MISALIGN`        | 同步      | 取指、分支或跳转目标 `pc` 未按 4 字节对齐                                                                               |
-  | `1`       | `INST_FAULT`           | 同步      | 取指总线返回访问错误                                                                                                    |
-  | `2`       | `ILLEGAL_INST`         | 同步      | 未分配编码、保留位非零、越界寄存器或配置编号、`argmax` 目的同号（`vIdx == vVal`）或未实现的 RISC-V 扩展/系统指令        |
-  | `3`       | `SCALAR_MEM_MISALIGN`  | 同步      | RV64IM 标量 load/store 地址未自然对齐                                                                                   |
-  | `4`       | `SCALAR_MEM_FAULT`     | 同步      | RV64IM 标量 load/store 或 Zicbom 指令有效地址越界或总线返回访问错误                                                     |
-  | `5`       | `EBREAK_STOP`          | 同步      | 执行 RV64IM `ebreak`                                                                                                    |
-  | `6..7`    | `reserved`             | —         | 固定为 `0`（预留同步异常位）                                                                                            |
-  | `8`       | `CFG_VALUE_ERR`        | NPU 同步  | 标量写配置寄存器 `1..7` 的参数越界（`mc.setx`/`vc.setx` 参数高位 `[63:5] != 0`，或 `md.setx` 步长高位 `[63:32] != 0`）  |
-  | `9`       | `CFG_USAGE_ERR`        | NPU 同步  | NPU 指令执行前配置或状态校验失败，包括操作数形状不匹配、`gather` 索引长度不足、行号或 lane 索引越界等                   |
-  | `10`      | `NPU_MEM_MISALIGN`     | NPU 同步  | `Acc` 或 `Vec` 访存（含 `vload.gather`）的有效基址或绑定 `MD.stride_bytes` 未按 4 字节对齐                              |
-  | `11..15`  | `reserved`             | —         | 固定为 `0`（预留 NPU 同步异常位）                                                                                       |
-  | `16`      | `NPU_MEM_FAULT`        | 异步      | NPU 访存有效地址超出 `u48` / 平台范围，或外部访存总线返回错误                                                           |
-  | `17`      | `MXU_ERR`              | 异步      | 矩阵计算单元上报硬件执行错误                                                                                            |
-  | `18..23`  | `reserved`             | —         | 固定为 `0`（预留异步异常位）                                                                                            |
-  | `24..31`  | `reserved`             | —         | 固定为 `0`（预留扩展字节）                                                                                              |
+  | 位        | 名称                   | 类型      | 触发条件                                                                                                                      |
+  | :-------: | ---------------------- | :-------: | ----------------------------------------------------------------------------------------------------------------------------- |
+  | `0`       | `INST_MISALIGN`        | 同步      | 取指、分支或跳转目标 `pc` 未按 4 字节对齐                                                                                     |
+  | `1`       | `INST_FAULT`           | 同步      | 取指地址位于未映射或不可执行区域（如共享通信存储、MMIO），或取指总线返回访问错误                                              |
+  | `2`       | `ILLEGAL_INST`         | 同步      | 未分配编码、保留位非零、越界寄存器或配置编号、`argmax` 目的同号（`vIdx == vVal`）或未实现的 RISC-V 扩展/系统指令              |
+  | `3`       | `SCALAR_MEM_MISALIGN`  | 同步      | RV64IM 标量 load/store 地址未自然对齐                                                                                         |
+  | `4`       | `SCALAR_MEM_FAULT`     | 同步      | RV64IM 标量 load/store 或 Zicbom 指令有效地址越界或总线返回访问错误                                                           |
+  | `5`       | `EBREAK_STOP`          | 同步      | 执行 RV64IM `ebreak`                                                                                                          |
+  | `6..7`    | `reserved`             | —         | 固定为 `0`（预留同步异常位）                                                                                                  |
+  | `8`       | `CFG_VALUE_ERR`        | NPU 同步  | 标量写配置寄存器 `1..7` 的参数越界（`mc.setx`/`vc.setx` 参数高位 `[63:5] != 0`，或 `md.setx` 步长高位 `[63:32] != 0`）        |
+  | `9`       | `CFG_USAGE_ERR`        | NPU 同步  | NPU 指令执行前配置或状态校验失败，包括操作数形状不匹配、`gather` 索引长度不足、行号或 lane 索引越界、`wait.spm` 序号未分配等  |
+  | `10`      | `NPU_MEM_MISALIGN`     | NPU 同步  | `Acc` 或 `Vec` 访存（含 `vload.gather`）的有效基址或绑定 `MD.stride_bytes` 未按 4 字节对齐                                    |
+  | `11..15`  | `reserved`             | —         | 固定为 `0`（预留 NPU 同步异常位）                                                                                             |
+  | `16`      | `NPU_MEM_FAULT`        | 异步      | NPU 访存有效地址超出 `u48` / 平台范围、落入外设或未映射区域、单条指令跨存储区域访问，或外部访存总线返回错误                   |
+  | `17`      | `MXU_ERR`              | 异步      | 矩阵计算单元上报硬件执行错误                                                                                                  |
+  | `18..23`  | `reserved`             | —         | 固定为 `0`（预留异步异常位）                                                                                                  |
+  | `24..31`  | `reserved`             | —         | 固定为 `0`（预留扩展字节）                                                                                                    |
 ]
 
 === 运行生命周期与异常处理
 
-主机在 `IDLE`、`DONE` 或 `FAULT` 态下设置 `ENTRY_PC` 并向 `CTRL` 写入 `START` 后，硬件按启动状态表初始化架构状态并进入 `RUNNING` 态，从 `ENTRY_PC` 开始取指执行。程序执行 `kernel.end`（隐含 `fence.all`）并待全部在途 NPU 操作完成后，硬件进入 `DONE` 态并通知主机。
+主机在 `IDLE`、`DONE` 或 `FAULT` 态下设置 `ENTRY_PC` 并向 `CTRL` 写入 `START` 后，硬件按启动状态表初始化架构状态（并确保主机对主存的预先写入对新 kernel 的取指与标量访存可见），进入 `RUNNING` 态并从 `ENTRY_PC` 开始取指执行。程序执行 `kernel.end`（隐含 `fence.all` 并将标量数据缓存中的脏数据写回主存）并待全部在途 NPU 操作与主存写回完成后，硬件进入 `DONE` 态并通知主机。
 
 `ERR_FLAGS[7:0]` 为同步异常。发生同步异常时，出错指令及其程序序之后的指令不提交，不产生架构状态或内存改变；硬件置位 `ERR_FLAGS` 中对应标志，并在 `ERR_PC` 尚未记录时写入出错指令的 `pc`（标量访存异常同时在 `ERR_ADDR` 尚未记录时写入出错有效地址），停止取指，待此前已提交的在途操作完成后转入 `FAULT` 态并通知主机。
 
@@ -239,15 +287,15 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   columns: (1.35fr, 1.45fr, 2.2fr, 2.8fr),
   caption: [指令功能分类],
 )[
-  | 指令类别            | 涉及寄存器类                      | 功能概述                                                      | 代表指令                                                                                                      |
-  | ------------------- | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-  | 标量与同步          | `Scalar`                          | 标量运算与控制流、缓存维护、内存同步栅栏及 kernel 结束        | RV64IM、`fence.i` #linebreak() `cbo.{inval,clean,flush}` #linebreak() `fence.mem`、`fence.all`、`kernel.end`  |
-  | 配置与绑定          | `Scalar`、`MC`、`VC`、`MD`        | 设置共享形状与访存描述符、建立数据寄存器绑定                  | `{mc,vc,md}.seti`、`{mc,vc,md}.setx` #linebreak() `bind.{cfg,mem}`                                            |
-  | 地址与访存          | 内存、`LT`、`RT`、`Acc`、`Vec`    | 由标量基址与绑定 `MD` 执行整块访存与 gather 加载              | `{lt,a,v}{load,store}`、`rtload` #linebreak() `{lt,rt}load.t`、`ltstore.t`、`{lt,v}load.gather`               |
-  | 填充与搬运          | `Acc`、`Vec`、`Scalar`            | 寄存器填充、复制、行搬运、lane 写入与广播                     | `{a,v}{fill,fillx,copy}` #linebreak() `a{insert,extract}.row` #linebreak() `v{insert,broadcast}`              |
-  | 矩阵乘、导出与量化  | `LT`、`RT`、`MatC`、`Acc`、`Vec`  | `i8` 矩阵乘/点积（`i32` 累加）、反量化导出与按行量化          | `mma`、`vmma` #linebreak() `adrain`、`vdrain` #linebreak() `aquant.rows.q8s32`、`ltdequant.rows.f32`          |
-  | 逐元素、广播与掩码  | `Acc`、`Vec`、`Scalar`            | `f32` 逐元素算术、融合乘加、近似特殊函数、广播与掩码          | `{a,v}op`、`{a,v}fmadd` #linebreak() `.byrow`、`.bycol` #linebreak() `amask.*`、`vmask.tail`                  |
-  | 归约                | `Acc`、`Vec`                      | 按行归约与向量归约（求和、最值、平方和、绝对值最大、argmax）  | `areduce.rows.*` #linebreak() `vreduce.*`                                                                     |
+  | 指令类别            | 涉及寄存器类                      | 功能概述                                                      | 代表指令                                                                                                                                   |
+  | ------------------- | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+  | 标量与同步          | `Scalar`                          | 标量运算与控制流、缓存维护、全局/SPM 同步及 kernel 结束       | RV64IM、`fence.i` #linebreak() `cbo.{inval,clean,flush}` #linebreak() `fence.{mem,all}`、`kernel.end` #linebreak() `mark.spm`、`wait.spm`  |
+  | 配置与绑定          | `Scalar`、`MC`、`VC`、`MD`        | 设置共享形状与访存描述符、建立数据寄存器绑定                  | `{mc,vc,md}.seti`、`{mc,vc,md}.setx` #linebreak() `bind.{cfg,mem}`                                                                         |
+  | 地址与访存          | 内存、`LT`、`RT`、`Acc`、`Vec`    | 由标量基址与绑定 `MD` 执行整块访存与 gather 加载              | `{lt,a,v}{load,store}`、`rtload` #linebreak() `{lt,rt}load.t`、`ltstore.t`、`{lt,v}load.gather`                                            |
+  | 填充与搬运          | `Acc`、`Vec`、`Scalar`            | 寄存器填充、复制、行搬运、lane 写入与广播                     | `{a,v}{fill,fillx,copy}` #linebreak() `a{insert,extract}.row` #linebreak() `v{insert,broadcast}`                                           |
+  | 矩阵乘、导出与量化  | `LT`、`RT`、`MatC`、`Acc`、`Vec`  | `i8` 矩阵乘/点积（`i32` 累加）、反量化导出与按行量化          | `mma`、`vmma` #linebreak() `adrain`、`vdrain` #linebreak() `aquant.rows.q8s32`、`ltdequant.rows.f32`                                       |
+  | 逐元素、广播与掩码  | `Acc`、`Vec`、`Scalar`            | `f32` 逐元素算术、融合乘加、近似特殊函数、广播与掩码          | `{a,v}op`、`{a,v}fmadd` #linebreak() `.byrow`、`.bycol` #linebreak() `amask.*`、`vmask.tail`                                               |
+  | 归约                | `Acc`、`Vec`                      | 按行归约与向量归约（求和、最值、平方和、绝对值最大、argmax）  | `areduce.rows.*` #linebreak() `vreduce.*`                                                                                                  |
 ]
 
 == 指令空间组织 <instruction-space>
@@ -275,12 +323,12 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   columns: (0.55fr, 3.1fr, 3.1fr),
   caption: [NPU 指令格式],
 )[
-  | 格式  | 中间字段 `[27:2]`                           | 主要用途                              |
-  | :---: | ------------------------------------------- | ------------------------------------- |
-  | R     | `sel3 + funct3 + aux5 + src2 + src1 + dst`  | 运算、归约、gather、寄存器搬运与配置  |
-  | M     | `sel3 + funct3 + uimm10 + xBase5 + D/S5`    | 整块 load / store                     |
-  | I     | `sel2 + funct3 + imm16 + D5/slot5`          | 立即数填充与立即数配置写              |
-  | Z     | `rsv3 + funct3 + rsv20`                     | fence 与 kernel 结束                  |
+  | 格式  | 中间字段 `[27:2]`                           | 主要用途                                    |
+  | :---: | ------------------------------------------- | ------------------------------------------- |
+  | R     | `sel3 + funct3 + aux5 + src2 + src1 + dst`  | 运算、归约、gather、寄存器搬运、配置与同步  |
+  | M     | `sel3 + funct3 + uimm10 + xBase5 + D/S5`    | 整块 load / store                           |
+  | I     | `sel2 + funct3 + imm16 + D5/slot5`          | 立即数填充与立即数配置写                    |
+  | Z     | `rsv3 + funct3 + rsv20`                     | 无显式操作数的同步栅栏与 kernel 结束        |
 ]
 
 === 位段布局
@@ -349,7 +397,7 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   | `10`  | `0100`        | `CFG_SETI`              | I     |
   | `10`  | `0101`        | `CFG_REG`               | R     |
   | `10`  | `0110`        | `CFG_BIND`              | R     |
-  | `10`  | `0111`        | `SYS`                   | Z     |
+  | `10`  | `0111`        | `SYS`                   | Z/R   |
   | `10`  | `1000..1111`  | 保留                    | —     |
 ]
 
@@ -359,35 +407,90 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
 
 == 标量与同步 <scalar-sync>
 
-标量指令集采用 RISC-V RV64IM 及 Zifencei、Zicbom 扩展（`q = 11`），其算术、逻辑、比较、分支、跳转、标量访存及缓存维护指令（`fence.i`、`cbo.inval`、`cbo.clean`、`cbo.flush`）的编码与基础语义遵循 RISC-V 规范，不在本手册重复定义（未包含 Zicboz 等其余扩展）。Zicbom 的缓存块大小（`cbom-block-size`）为平台定义的 2 的幂字节（在整个有效物理地址空间内一致，典型实现为 32 字节）；有效地址 `x[rs1]` 无对齐要求（不触发 `SCALAR_MEM_MISALIGN`），超出有效物理地址空间或写回总线错误时上报同步 `SCALAR_MEM_FAULT`（锁存 `ERR_PC` 与 `ERR_ADDR = x[rs1]`）；对无标量数据缓存的实现或不可缓存区域，合法地址上的 Zicbom 指令等效为空操作。
+标量指令集采用 RISC-V RV64IM 及 Zifencei、Zicbom 扩展（`q = 11`），其算术、逻辑、比较、分支、跳转、标量访存及缓存维护指令（`fence.i`、`cbo.inval`、`cbo.clean`、`cbo.flush`）的编码与基础语义遵循 RISC-V 规范，不在本手册重复定义（未包含 Zicboz 等其余扩展）。Zicbom 的缓存块大小（`cbom-block-size`）为平台定义的 2 的幂字节（在整个有效物理地址空间内一致，典型实现为 32 字节）；有效地址 `x[rs1]` 无对齐要求（不触发 `SCALAR_MEM_MISALIGN`），超出有效物理地址空间或写回总线错误时上报同步 `SCALAR_MEM_FAULT`（锁存 `ERR_PC` 与 `ERR_ADDR = x[rs1]`）；对无标量数据缓存的实现或不可缓存区域（含共享通信存储与 MMIO），合法地址上的 Zicbom 指令等效为空操作。
 
-RV64IM 的 `fence`、Zifencei 的 `fence.i` 与 Zicbom 指令均仅作用于标量侧，不等待在途 NPU 操作；标量与 NPU 之间的访存同步须使用本节定义的 `fence.mem` 或 `fence.all`（若 NPU store 写入指令内存或后续需显式失效标量数据缓存块，须先完成访存同步再执行 `fence.i` 或 `cbo.inval`）。
+RV64IM 的 `fence`、Zifencei 的 `fence.i` 与 Zicbom 指令均仅作用于标量侧，不等待在途 NPU 操作。标量与 NPU 之间的可缓存主存数据交换须按 @memory-model 配合使用 Zicbom 与本节的全局同步指令（标量写入后对可缓存主存执行 `cbo.clean` / `cbo.flush` 即可保证后续 NPU load 可见；NPU 写入可缓存主存后须先执行 `fence.mem` / `fence.all`，再执行 `cbo.inval` 或 `fence.i`）；共享通信存储的异步访存同步可使用细粒度 `mark.spm` / `wait.spm` 指令，亦可使用 `fence.mem` / `fence.all`。
 
 #manual-table(
-  columns: (1.1fr, 0.45fr, 4.6fr),
+  columns: (1.25fr, 0.45fr, 4.45fr),
   caption: [同步与结束指令],
 )[
-  | 指令          | 格式  | 语义                                                                                                     |
-  | :-----------: | :---: | -------------------------------------------------------------------------------------------------------- |
-  | `fence.mem`   | Z     | 等待程序序在先的全部 NPU 访存完成。                                                                      |
-  | `fence.all`   | Z     | 在 `fence.mem` 语义之上，进一步等待程序序在先的全部在途 NPU 指令执行完毕且可能触发的 NPU 异常全部收敛。  |
-  | `kernel.end`  | Z     | 隐含 `fence.all`，待全部在途 NPU 操作完成后将 `STATUS` 置为 `DONE` 并停机通知主机。                      |
+  | 指令           | 格式  | 语义                                                                                                     |
+  | :------------: | :---: | -------------------------------------------------------------------------------------------------------- |
+  | `fence.mem`    | Z     | 等待程序序在先的全部 NPU 访存（含主存与共享通信存储）完成。                                              |
+  | `fence.all`    | Z     | 在 `fence.mem` 语义之上，进一步等待程序序在先的全部在途 NPU 指令执行完毕且可能触发的 NPU 异常全部收敛。  |
+  | `kernel.end`   | Z     | 隐含 `fence.all` 并写回标量数据缓存中的脏数据，全部完成后将 `STATUS` 置为 `DONE` 并停机通知主机。        |
+  | `mark.spm xD`  | R     | 分配单调递增同步序号写入 `x[xD]`，标记程序序在先的全部 NPU 共享通信存储访存。                            |
+  | `wait.spm xS`  | R     | 等待序号 `x[xS]` 所标记及更早的全部 NPU 共享通信存储访存完成，不阻塞无关的主存访存与 NPU 计算。          |
 ]
 
-#rivet-encoding-figure(sys-schema, caption: [同步与结束格式 (SYS, Z)])
+=== 全局同步与结束 <sys-barrier>
 
-`SYS` 位于 `q = 10`、`major4 = 0111`，使用 Z 格式。`rsv3[27:25]` 与 `rsv20[21:2]` 必须置 0，`funct3 = 011..111` 为保留编码。
+```asm
+fence.mem
+fence.all
+kernel.end
+```
+
+#rivet-encoding-figure(sys-schema, caption: [全局同步与结束格式 (SYS, Z)])
+
+全局同步与结束指令位于 `q = 10`、`major4 = 0111`，使用 Z 格式，`funct3` 取 `000`（`fence.mem`）、`001`（`fence.all`）或 `010`（`kernel.end`），`rsv3[27:25]` 与 `rsv20[21:2]` 必须置 0。
+
+- `fence.mem`：阻塞直至程序序在先的全部 NPU 访存（涵盖可缓存主存与共享通信存储的整块、转置及 gather 访存）完成。完成后，程序序在先的全部 `mark.spm` 序号亦随之完成（`completed_ticket >= next_ticket - 1`）。该指令不写回亦不失效标量数据缓存。
+- `fence.all`：在 `fence.mem` 语义之上，进一步阻塞直至程序序在先的全部在途 NPU 指令执行完毕且可能触发的 NPU 异常全部收敛。该指令不写回亦不失效标量数据缓存。
+- `kernel.end`：隐含 `fence.all`，并将标量数据缓存中的全部脏数据写回主存；待全部在途 NPU 操作与主存写回完成后，将 `STATUS` 置为 `DONE` 并停机通知主机。
 
 #example[
-  设 `mc1` 配置为 `max_row = 0, max_col = 0`（即 $1 times 1$，`lt0` 绑定 `mc1` 与 `md0`），`x1` 指向的字节初始为 `0x11`，`x2` 为 `0x22`：
+  设 `xBuf` 指向可缓存主存中的 32 字节对齐缓冲区，`mc1` 配置为 `max_row = 0, max_col = 0`（$1 times 1$，`lt0` 绑定 `mc1` 与 `md0`）：
 
   ```asm
-  ltload lt0, 0(x1)
-  fence.mem
-  sb     x2, 0(x1)
-  ```
+  # 标量写入主存后交由 NPU 读取
+  sb        x2, 0(xBuf)
+  cbo.clean 0(xBuf)           # 写回脏缓存块，使后续 NPU load 可见
+  ltload    lt0, 0(xBuf)
 
-  `lt0` 的首元素读到 `0x11`，随后 `sb` 将该字节写为 `0x22`。若第一条改为 `ltstore lt0, 0(x1)`（`lt0` 首元素为 `0x33`），`sb` 仍在 `ltstore` 完成后写入，该字节最终为 `0x22`。
+  # NPU 写回主存后交由标量读取（写前已确保无标量脏数据）
+  ltstore   lt0, 0(xBuf)
+  fence.mem                   # 等待 NPU store 落盘至主存
+  cbo.inval 0(xBuf)           # 失效标量侧旧缓存块
+  lb        x3, 0(xBuf)       # 读取 NPU 写入的最新字节
+  ```
+]
+
+=== 共享通信存储异步同步 <sys-spm-sync>
+
+```asm
+mark.spm  xD
+wait.spm  xS
+```
+
+#rivet-encoding-figure(sys-ticket-schema, caption: [共享通信存储异步同步格式 (SYS, R)])
+
+`mark.spm`（`funct3 = 011`）与 `wait.spm`（`funct3 = 100`）位于 `q = 10`、`major4 = 0111`，使用 R 格式（`funct3 = 101..111` 为保留编码）。`rsv3[27:25]` 与 `rsv10[21:12]` 必须置 0；`mark.spm` 未使用的 `src1[11:7]` 必须置 0，`dst[6:2]` 指定目的 Scalar 寄存器 `xD`；`wait.spm` 未使用的 `dst[6:2]` 必须置 0，`src1[11:7]` 指定源 Scalar 寄存器 `xS`。
+
+两条指令基于 64-bit 无符号单调递增序号 `next_ticket`（初始为 `1`）与 `completed_ticket`（初始为 `0`）工作：
+
+- `mark.spm xD`：分配当前序号 `t = next_ticket` 并将 `next_ticket` 加 1；若 `xD != x0`，将 `t` 写入 `x[xD]`（当 `xD == x0` 时不修改 `x0`，但 `next_ticket` 仍递增 1）。序号 `t` 标记程序序在先的全部 NPU 共享通信存储访存（含对共享通信存储的 load、store、转置访存与 gather 加载）；`mark.spm` 本身不阻塞等待这些访存完成，亦不追踪可缓存主存访存或 NPU 计算指令。当序号 `t` 所标记的全部共享通信存储访存均已完成（对 store 而言，数据已写入共享通信存储且对后续标量读可见；对 load 而言，数据已由 NPU 读取完毕，后续标量写可安全覆盖源区域）且所有更早序号（`< t`）均已完成时，`completed_ticket` 推进至不小于 `t`。若自上次标记以来未发射新的共享通信存储访存，则当所有更早序号完成后该序号自动完成。
+- `wait.spm xS`：读取 64-bit 无符号序号 `t = x[xS]`：
+  - 若 `t >= next_ticket`（尚未分配的未来序号），不阻塞，立即触发 `CFG_USAGE_ERR`（锁存本指令 `pc` 至 `ERR_PC`）。
+  - 若 `t == 0`，因 `0 <= completed_ticket` 恒成立，立即通过并继续执行（故 `wait.spm x0` 始终为空操作）。
+  - 其余情形（`1 <= t < next_ticket`），阻塞直至 `t <= completed_ticket` 成立后继续执行，保证序号 `t` 对应 `mark.spm` 之前的全部 NPU 共享通信存储访存已先于后续标量访存完成。
+
+`wait.spm` 不等待可缓存主存上的 NPU 访存、不等待 NPU 计算指令或序号 `t` 之后发射的共享通信存储访存，亦不写回或失效标量数据缓存。
+
+#example[
+  以下示例演示推理输出阶段通过共享通信存储与标量交换局部 `argmax` 结果，同时与下一轮主存权重加载重叠（设 `xSpm` 指向 `0x4000_0000`，`v5`、`v6` 绑定 1-lane 配置 `vc1` 与 `md0`）：
+
+  ```asm
+  vreduce.argmax v5, v6, v4          # 计算局部最大值索引与数值
+  vstore         v5, 0(xSpm)         # 写入共享通信存储（不可缓存）
+  vstore         v6, 4(xSpm)
+  mark.spm       x10                 # 标记上述 SPM 写操作，返回同步序号至 x10
+  rtload         rt0, 0(xNextW)      # 后台加载可缓存主存中的下一权重块
+  wait.spm       x10                 # 仅等待 x10 之前的 SPM 访存完成，无需等待 rtload
+  lw             x11, 0(xSpm)        # 直接读取最新索引（无需 cbo.inval）
+  lw             x12, 4(xSpm)        # 直接读取最新最大值
+  ```
 ]
 
 == 配置与绑定 <configuration>
@@ -466,7 +569,7 @@ bind.mem  {lt,rt,a,v}D, mdK[, N]
 
 = 地址与访存 <memory>
 
-本章定义位于 `q = 01`、`major4 = 0000`（`MEM`）的 NPU 访存指令，包括二维矩阵与一维向量的整块读写、`LT`/`RT` 转置访存及基于索引向量的 gather 加载。访存指令由标量寄存器 `xBase` 提供内存基址，结合目标或源寄存器绑定的 `MC`/`VC`（有效区域）与 `MD`（字节步长）计算元素地址，且不修改 `xBase` 与绑定配置。NPU 与标量访存之间的内存序见 @memory-model。
+本章定义位于 `q = 01`、`major4 = 0000`（`MEM`）的 NPU 访存指令，包括二维矩阵与一维向量的整块读写、`LT`/`RT` 转置访存及基于索引向量的 gather 加载。访存指令由标量寄存器 `xBase` 提供内存基址，结合目标或源寄存器绑定的 `MC`/`VC`（有效区域）与 `MD`（字节步长）计算元素地址，且不修改 `xBase` 与绑定配置。所有 NPU 访存指令均按物理地址访问可缓存主存或共享通信存储（`0x4000_0000 ~ 0x4000_3FFF`），单条指令覆盖的全部有效字节须位于同一存储区域内，跨区域或访问外设/未映射区域触发 `NPU_MEM_FAULT`。NPU 与标量访存之间的可见性与同步规则见 @memory-model。
 
 #instruction-table(
   columns: (1.25fr, 0.45fr, 2.2fr, 2.6fr),
@@ -595,7 +698,7 @@ vload.gather  vD,  (xBase), vIdx
 
 Gather 加载使用 R 格式，`q = 01`、`major4 = 0000`、`funct3 = 010`（`011`、`110`、`111` 保留），`sel3 = {dom2, 0}` 仅支持 `LT`（`dom2 = 00`）与 `Vec`（`dom2 = 11`），`dom2 = 01/10` 保留，`rsv5[21:17]` 须置 0。
 
-`vIdx` 为 `Vec` 索引向量，每个有效 lane 按无符号 32-bit（`u32`）解释；绑定 `MD.stride_bytes` 按无符号 32-bit（`u32`）解释。`vload.gather` 还要求 `x[xBase]` 与绑定 `MD.stride_bytes` 均为 4 字节对齐，否则触发 `NPU_MEM_MISALIGN`。
+`vIdx` 为 `Vec` 索引向量，每个有效 lane 按无符号 32-bit（`u32`）解释；绑定 `MD.stride_bytes` 按无符号 32-bit（`u32`）解释。`vload.gather` 还要求 `x[xBase]` 与绑定 `MD.stride_bytes` 均为 4 字节对齐，否则触发 `NPU_MEM_MISALIGN`。单条 gather 指令访问的全部有效字节须位于同一存储区域内（全部位于共享通信存储或全部位于可缓存主存），否则触发 `NPU_MEM_FAULT`。
 
 Gather 加载要求索引向量有效长度不少于本次访存条目数，否则触发 `CFG_USAGE_ERR`：
 - `ltload.gather`：要求 $op("max_idx")("vIdx") >= op("max_row")("ltD")$。
@@ -1347,7 +1450,7 @@ for 0 <= j <= max_idx(vVal):
 
 = 指令集清单 <instructions>
 
-本章汇总全部 93 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RISC-V RV64IM、Zifencei 与 Zicbom 规范。
+本章汇总全部 95 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RISC-V RV64IM、Zifencei 与 Zicbom 规范。
 
 编码列按 bit 31 至 bit 0 排列，`0`/`1` 表示固定位或保留零位，`?` 下方标注对应操作数字段；逐元素与向量广播助记符省略 `.f32`。四种指令格式的通用位段模板如下：
 
@@ -1368,19 +1471,21 @@ for 0 <= j <= max_idx(vVal):
 == 标量、同步与配置
 
 #instruction-index(caption: [同步与配置指令清单])[
-  | 指令          | 格式  | 编码                                                                                   | 章节          |
-  | :-----------: | :---: | :------------------------------------------------------------------------------------- | :------------ |
-  | `fence.mem`   | Z     | `0111 000 000 00000 00000 00000 00000 10`                                              | @scalar-sync  |
-  | `fence.all`   | Z     | `0111 000 001 00000 00000 00000 00000 10`                                              | @scalar-sync  |
-  | `kernel.end`  | Z     | `0111 000 010 00000 00000 00000 00000 10`                                              | @scalar-sync  |
-  | `mc.seti`     | I     | #operand-bits("0100 00 000 000????? 000????? ????? 10", "max_col", "max_row", "mcK")   | @cfg-seti     |
-  | `vc.seti`     | I     | #operand-bits("0100 01 000 00000000000 ????? ????? 10", "max_idx", "vcK")              | @cfg-seti     |
-  | `md.seti`     | I     | #operand-bits("0100 10 000 ???????????????? ????? 10", "stride", "mdK")                | @cfg-seti     |
-  | `mc.setx`     | R     | #operand-bits("0101 000 000 00000 ????? ????? ????? 10", "xMaxCol", "xMaxRow", "mcK")  | @cfg-reg      |
-  | `vc.setx`     | R     | #operand-bits("0101 010 000 00000 00000 ????? ????? 10", "xMaxIdx", "vcK")             | @cfg-reg      |
-  | `md.setx`     | R     | #operand-bits("0101 100 000 00000 00000 ????? ????? 10", "xStride", "mdK")             | @cfg-reg      |
-  | `bind.cfg`    | R     | #operand-bits("0110 ??0 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")        | @cfg-bind     |
-  | `bind.mem`    | R     | #operand-bits("0110 ??1 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")        | @cfg-bind     |
+  | 指令          | 格式  | 编码                                                                                   | 章节           |
+  | :-----------: | :---: | :------------------------------------------------------------------------------------- | :------------- |
+  | `fence.mem`   | Z     | `0111 000 000 00000 00000 00000 00000 10`                                              | @sys-barrier   |
+  | `fence.all`   | Z     | `0111 000 001 00000 00000 00000 00000 10`                                              | @sys-barrier   |
+  | `kernel.end`  | Z     | `0111 000 010 00000 00000 00000 00000 10`                                              | @sys-barrier   |
+  | `mark.spm`    | R     | #operand-bits("0111 000 011 00000 00000 00000 ????? 10", "xD")                         | @sys-spm-sync  |
+  | `wait.spm`    | R     | #operand-bits("0111 000 100 00000 00000 ????? 00000 10", "xS")                         | @sys-spm-sync  |
+  | `mc.seti`     | I     | #operand-bits("0100 00 000 000????? 000????? ????? 10", "max_col", "max_row", "mcK")   | @cfg-seti      |
+  | `vc.seti`     | I     | #operand-bits("0100 01 000 00000000000 ????? ????? 10", "max_idx", "vcK")              | @cfg-seti      |
+  | `md.seti`     | I     | #operand-bits("0100 10 000 ???????????????? ????? 10", "stride", "mdK")                | @cfg-seti      |
+  | `mc.setx`     | R     | #operand-bits("0101 000 000 00000 ????? ????? ????? 10", "xMaxCol", "xMaxRow", "mcK")  | @cfg-reg       |
+  | `vc.setx`     | R     | #operand-bits("0101 010 000 00000 00000 ????? ????? 10", "xMaxIdx", "vcK")             | @cfg-reg       |
+  | `md.setx`     | R     | #operand-bits("0101 100 000 00000 00000 ????? ????? 10", "xStride", "mdK")             | @cfg-reg       |
+  | `bind.cfg`    | R     | #operand-bits("0110 ??0 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")        | @cfg-bind      |
+  | `bind.mem`    | R     | #operand-bits("0110 ??1 000 00000 ????? ????? ????? 10", "dom2", "N", "K", "D")        | @cfg-bind      |
 ]
 
 == 地址与访存
