@@ -176,6 +176,14 @@ colors:
     "24-22": "192,200,210"
     "21-2": "230,230,230"
     "1-0": "222,184,203"
+  sys-ticket:
+    "31-28": "179,163,205"
+    "27-25": "230,230,230"
+    "24-22": "192,200,210"
+    "21-12": "230,230,230"
+    "11-7": "163,200,177"
+    "6-2": "167,199,200"
+    "1-0": "222,184,203"
 
 structures:
   e-bin:
@@ -407,8 +415,18 @@ structures:
     ranges:
       31-28: {name: major4, description: major opcode, values: {"0111": "SYS"}}
       27-25: {name: rsv3, description: must be 0}
-      24-22: {name: funct3, description: "op (011..111 reserved)", values: {"000": "fence.mem", "001": "fence.all", "010": "kernel.end"}}
+      24-22: {name: funct3, description: "Z op (011/100: R; 101..111 rsv)", values: {"000": "fence.mem", "001": "fence.all", "010": "kernel.end"}}
       21-2: {name: rsv20, description: must be 0}
+      1-0: {name: q, description: "space tag (10)"}
+  sys-ticket:
+    bits: 32
+    ranges:
+      31-28: {name: major4, description: major opcode, values: {"0111": "SYS"}}
+      27-25: {name: rsv3, description: must be 0}
+      24-22: {name: funct3, description: "R op (101..111 reserved)", values: {"011": "mark.spm", "100": "wait.spm"}}
+      21-12: {name: rsv10, description: must be 0}
+      11-7: {name: xS5, description: "wait.spm Scalar src; 0 for mark.spm"}
+      6-2: {name: xD5, description: "mark.spm Scalar dst; 0 for wait.spm"}
       1-0: {name: q, description: "space tag (10)"}
   index-imm:
     bits: 5

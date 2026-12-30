@@ -43,7 +43,7 @@ structures:
       21-17: {name: aux5, description: "4th operand / imm5 / {rsv3, cS2} / 0"}
       16-12: {name: src2, description: "2nd src / xBound / index / scale / N"}
       11-7: {name: src1, description: "1st src / xBase / cfg reg"}
-      6-2: {name: dst, description: "dst reg / cfg reg"}
+      6-2: {name: dst, description: "dst reg / cfg reg / xD"}
       1-0:
         name: q
         description: space tag
@@ -80,7 +80,7 @@ structures:
       27-25: {name: rsv3, description: must be 0}
       24-22:
         name: funct3
-        description: "op (011..111 reserved)"
+        description: "op (barrier / kernel.end)"
         values: {"000": "fence.mem", "001": "fence.all", "010": "kernel.end"}
       21-2: {name: rsv20, description: must be 0}
       1-0:
