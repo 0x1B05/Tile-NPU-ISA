@@ -76,7 +76,7 @@
 
 = 指令集概览 <overview>
 
-Tile NPU 是面向二维矩阵块（Tile）与一维向量计算的处理器架构，在 RV64IM 标量指令集之上扩展专用矩阵乘、向量运算、归约、量化及块访存指令。
+Tile NPU 是面向二维矩阵块（Tile）与一维向量计算的处理器架构，在 RV64IM 标量指令集及 Zifencei、Zicbom 扩展之上扩展专用矩阵乘、向量运算、归约、量化及块访存指令。
 
 == 架构状态 <model>
 
@@ -84,7 +84,7 @@ Tile NPU 是面向二维矩阵块（Tile）与一维向量计算的处理器架�
 
 === 数据寄存器
 
-架构定义六类数据寄存器：`LT`、`RT`、`Vec` 和 `Scalar` 各 32 个，`Acc` 为 16 个，`MatC` 为 4 个。其中 `LT` 与 `RT` 为 8-bit 元素二维寄存器，`Acc` 与 `MatC` 为 32-bit 元素二维寄存器（最大维度均为 $32 times 32$）；`Vec` 为 32-bit 元素一维向量寄存器（最大 32 lane）；`Scalar` 为 64-bit 通用标量寄存器，由 RV64IM 指令操作（见 @scalar-sync），其中 `x0` 恒为 0，其余五类寄存器由本手册定义的 NPU 指令操作。
+架构定义六类数据寄存器：`LT`、`RT`、`Vec` 和 `Scalar` 各 32 个，`Acc` 为 16 个，`MatC` 为 4 个。其中 `LT` 与 `RT` 为 8-bit 元素二维寄存器，`Acc` 与 `MatC` 为 32-bit 元素二维寄存器（最大维度均为 $32 times 32$）；`Vec` 为 32-bit 元素一维向量寄存器（最大 32 lane）；`Scalar` 为 64-bit 通用标量寄存器，由标量指令（RV64IM、Zifencei 与 Zicbom）操作（见 @scalar-sync），其中 `x0` 恒为 0，其余五类寄存器由本手册定义的 NPU 指令操作。
 
 #manual-table(
   columns: (1.0fr, 1fr, 1.8fr, 3fr),
@@ -158,15 +158,15 @@ NPU 指令按程序序使用当前绑定的配置寄存器确定有效区域与�
 
 == 执行模型与内存序 <memory-model>
 
-本手册定义单硬件线程（hart）模型。hart 维护程序计数器 `pc` 及前述全部架构状态。所有指令均为定长 32 bit，按 `pc` 从小端序内存中顺序取指。最低两位 `q[1:0] = 11` 的指令按 RV64IM 规范执行，其余 `q` 值按本手册执行。
+本手册定义单硬件线程（hart）模型。hart 维护程序计数器 `pc` 及前述全部架构状态。所有指令均为定长 32 bit，按 `pc` 从小端序内存中顺序取指。最低两位 `q[1:0] = 11` 的指令按 RISC-V RV64IM、Zifencei 与 Zicbom 规范执行，其余 `q` 值按本手册执行。
 
 所有指令对架构寄存器（数据寄存器、`MatC`、配置寄存器与绑定表）的读写按程序序生效。无论具体实现是否异步执行 NPU 指令，硬件须自动维护标量指令与 NPU 指令之间的寄存器及配置数据相关性（RAW、WAR、WAW），软件无需为寄存器数据相关或配置修改插入同步指令。
 
 除另有规定外，所有写入 `LT`、`RT`、`Acc` 或 `Vec` 的 NPU 指令仅保证更新目的寄存器的有效区域，有效区域之外的物理元素变为未定义。除明确禁止寄存器同号的情形（如 `argmax` 要求 `vIdx != vVal`）外，指令的源寄存器与目的寄存器允许相同，其语义等价于先读取全部源操作数，再写入目的操作数。
 
-内存按字节寻址，采用小端序，地址按 64-bit 无符号整数计算，有效物理地址空间为平台定义的 `u48` 字节范围。标量访存遵循 RV64IM 规范，须按访问宽度自然对齐。NPU 访存仅访问有效区域覆盖的字节：`LT` 与 `RT` 按字节访问，无额外对齐约束；`Acc` 与 `Vec` 的整块访存及 `vload.gather` 均要求有效基址（整块访存为 `eff_addr`，`gather` 为 `x[xBase]`）与绑定 `MD` 的 `stride_bytes` 均为 4 字节对齐，否则在执行访存前触发 `NPU_MEM_MISALIGN` 异常。
+内存按字节寻址，采用小端序，地址按 64-bit 无符号整数计算，有效物理地址空间为平台定义的 `u48` 字节范围。标量访存遵循 RV64IM 规范，须按访问宽度自然对齐；Zicbom 缓存块管理指令按缓存块粒度操作，无地址对齐约束。NPU 访存仅访问有效区域覆盖的字节：`LT` 与 `RT` 按字节访问，无额外对齐约束；`Acc` 与 `Vec` 的整块访存及 `vload.gather` 均要求有效基址（整块访存为 `eff_addr`，`gather` 为 `x[xBase]`）与绑定 `MD` 的 `stride_bytes` 均为 4 字节对齐，否则在执行访存前触发 `NPU_MEM_MISALIGN` 异常。
 
-所有 NPU 访存指令（load、store 与 gather）之间按程序序保持读写一致。程序序在先的标量 store 写入的字节对程序序在后的 NPU load（含 gather）可见。若程序序在先的 NPU load（含 gather）后接地址重叠的标量 store，或程序序在先的 NPU store 后接地址重叠的标量 load 或 store，软件须在两者之间执行 `fence.mem` 或 `fence.all` 以保证程序序。
+所有 NPU 访存指令（load、store 与 gather）之间按程序序保持读写一致。程序序在先的标量 store 写入的字节对程序序在后的 NPU load（含 gather）可见。若程序序在先的 NPU load（含 gather）后接地址重叠的标量 store，或程序序在先的 NPU store 后接地址重叠的标量 load 或 store，软件须在两者之间执行 `fence.mem` 或 `fence.all` 以保证程序序。此外，软件可通过 Zicbom 扩展指令（见 @scalar-sync）按缓存块粒度显式管理标量数据缓存。
 
 == 异常模型与主机交互 <exception-model>
 
@@ -206,7 +206,7 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   | `1`       | `INST_FAULT`           | 同步      | 取指总线返回访问错误                                                                                                    |
   | `2`       | `ILLEGAL_INST`         | 同步      | 未分配编码、保留位非零、越界寄存器或配置编号、`argmax` 目的同号（`vIdx == vVal`）或未实现的 RISC-V 扩展/系统指令        |
   | `3`       | `SCALAR_MEM_MISALIGN`  | 同步      | RV64IM 标量 load/store 地址未自然对齐                                                                                   |
-  | `4`       | `SCALAR_MEM_FAULT`     | 同步      | RV64IM 标量 load/store 总线返回访问错误                                                                                 |
+  | `4`       | `SCALAR_MEM_FAULT`     | 同步      | RV64IM 标量 load/store 或 Zicbom 指令有效地址越界或总线返回访问错误                                                     |
   | `5`       | `EBREAK_STOP`          | 同步      | 执行 RV64IM `ebreak`                                                                                                    |
   | `6..7`    | `reserved`             | —         | 固定为 `0`（预留同步异常位）                                                                                            |
   | `8`       | `CFG_VALUE_ERR`        | NPU 同步  | 标量写配置寄存器 `1..7` 的参数越界（`mc.setx`/`vc.setx` 参数高位 `[63:5] != 0`，或 `md.setx` 步长高位 `[63:32] != 0`）  |
@@ -239,20 +239,20 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
   columns: (1.35fr, 1.45fr, 2.2fr, 2.8fr),
   caption: [指令功能分类],
 )[
-  | 指令类别            | 涉及寄存器类                      | 功能概述                                                      | 代表指令                                                                                              |
-  | ------------------- | --------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-  | 标量与同步          | `Scalar`                          | 标量运算与控制流、内存同步栅栏及 kernel 结束                  | RV64IM #linebreak() `fence.mem`、`fence.all`、`kernel.end`                                            |
-  | 配置与绑定          | `Scalar`、`MC`、`VC`、`MD`        | 设置共享形状与访存描述符、建立数据寄存器绑定                  | `{mc,vc,md}.seti`、`{mc,vc,md}.setx` #linebreak() `bind.{cfg,mem}`                                    |
-  | 地址与访存          | 内存、`LT`、`RT`、`Acc`、`Vec`    | 由标量基址与绑定 `MD` 执行整块访存与 gather 加载              | `{lt,a,v}{load,store}`、`rtload` #linebreak() `{lt,rt}load.t`、`ltstore.t`、`{lt,v}load.gather`       |
-  | 填充与搬运          | `Acc`、`Vec`、`Scalar`            | 寄存器填充、复制、行搬运、lane 写入与广播                     | `{a,v}{fill,fillx,copy}` #linebreak() `a{insert,extract}.row` #linebreak() `v{insert,broadcast}`      |
-  | 矩阵乘、导出与量化  | `LT`、`RT`、`MatC`、`Acc`、`Vec`  | `i8` 矩阵乘/点积（`i32` 累加）、反量化导出与按行量化          | `mma`、`vmma` #linebreak() `adrain`、`vdrain` #linebreak() `aquant.rows.q8s32`、`ltdequant.rows.f32`  |
-  | 逐元素、广播与掩码  | `Acc`、`Vec`、`Scalar`            | `f32` 逐元素算术、融合乘加、近似特殊函数、广播与掩码          | `{a,v}op`、`{a,v}fmadd` #linebreak() `.byrow`、`.bycol` #linebreak() `amask.*`、`vmask.tail`          |
-  | 归约                | `Acc`、`Vec`                      | 按行归约与向量归约（求和、最值、平方和、绝对值最大、argmax）  | `areduce.rows.*` #linebreak() `vreduce.*`                                                             |
+  | 指令类别            | 涉及寄存器类                      | 功能概述                                                      | 代表指令                                                                                                      |
+  | ------------------- | --------------------------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+  | 标量与同步          | `Scalar`                          | 标量运算与控制流、缓存维护、内存同步栅栏及 kernel 结束        | RV64IM、`fence.i` #linebreak() `cbo.{inval,clean,flush}` #linebreak() `fence.mem`、`fence.all`、`kernel.end`  |
+  | 配置与绑定          | `Scalar`、`MC`、`VC`、`MD`        | 设置共享形状与访存描述符、建立数据寄存器绑定                  | `{mc,vc,md}.seti`、`{mc,vc,md}.setx` #linebreak() `bind.{cfg,mem}`                                            |
+  | 地址与访存          | 内存、`LT`、`RT`、`Acc`、`Vec`    | 由标量基址与绑定 `MD` 执行整块访存与 gather 加载              | `{lt,a,v}{load,store}`、`rtload` #linebreak() `{lt,rt}load.t`、`ltstore.t`、`{lt,v}load.gather`               |
+  | 填充与搬运          | `Acc`、`Vec`、`Scalar`            | 寄存器填充、复制、行搬运、lane 写入与广播                     | `{a,v}{fill,fillx,copy}` #linebreak() `a{insert,extract}.row` #linebreak() `v{insert,broadcast}`              |
+  | 矩阵乘、导出与量化  | `LT`、`RT`、`MatC`、`Acc`、`Vec`  | `i8` 矩阵乘/点积（`i32` 累加）、反量化导出与按行量化          | `mma`、`vmma` #linebreak() `adrain`、`vdrain` #linebreak() `aquant.rows.q8s32`、`ltdequant.rows.f32`          |
+  | 逐元素、广播与掩码  | `Acc`、`Vec`、`Scalar`            | `f32` 逐元素算术、融合乘加、近似特殊函数、广播与掩码          | `{a,v}op`、`{a,v}fmadd` #linebreak() `.byrow`、`.bycol` #linebreak() `amask.*`、`vmask.tail`                  |
+  | 归约                | `Acc`、`Vec`                      | 按行归约与向量归约（求和、最值、平方和、绝对值最大、argmax）  | `areduce.rows.*` #linebreak() `vreduce.*`                                                                     |
 ]
 
 == 指令空间组织 <instruction-space>
 
-所有指令（标量与 NPU）均为定长 32 bit，由最低两位 `q[1:0]` 划分编码空间（沿用 RISC-V 象限命名）。`q = 11` 分配给 RV64IM 标量指令，`q = 00`、`01`、`10` 分配给 NPU 指令，各指令族的主操作码 `major4[31:28]` 分配见 @major-opcodes。
+所有指令（标量与 NPU）均为定长 32 bit，由最低两位 `q[1:0]` 划分编码空间（沿用 RISC-V 象限命名）。`q = 11` 分配给 RV64IM、Zifencei 与 Zicbom 标量指令，`q = 00`、`01`、`10` 分配给 NPU 指令，各指令族的主操作码 `major4[31:28]` 分配见 @major-opcodes。
 
 #manual-table(
   columns: (0.6fr, 1.3fr, 3fr),
@@ -267,7 +267,7 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
 
 == 指令格式 <encoding>
 
-标量指令格式遵循 RV64IM 规范。所有 NPU 指令均以 `major4[31:28]` 为主操作码、以 `q[1:0]` 为空间标签，中间位段 `[27:2]` 按指令格式与 `major4` 解释。
+标量指令格式遵循 RISC-V（RV64IM、Zifencei 与 Zicbom）规范。所有 NPU 指令均以 `major4[31:28]` 为主操作码、以 `q[1:0]` 为空间标签，中间位段 `[27:2]` 按指令格式与 `major4` 解释。
 
 === 格式分类
 
@@ -355,11 +355,13 @@ Tile NPU 不支持核内陷入（trap）与异常恢复。任一异常发生时�
 
 = 标量、同步与配置 <ctrl-cfg>
 
-本章定义系统同步与结束指令（`SYS`）以及共享配置寄存器的写入与绑定指令（`CFG_SETI`、`CFG_REG`、`CFG_BIND`），均位于 `q = 10`、`major4 = 0100..0111`。
+本章说明标量指令集及 Zifencei、Zicbom 扩展（`q = 11`），并定义位于 `q = 10`、`major4 = 0100..0111` 的系统同步与结束指令（`SYS`）以及共享配置寄存器的写入与绑定指令（`CFG_SETI`、`CFG_REG`、`CFG_BIND`）。
 
 == 标量与同步 <scalar-sync>
 
-标量指令集采用 RV64IM（`q = 11`），其算术、逻辑、比较、分支、跳转与标量访存语义遵循 RISC-V 规范，不在本手册重复定义。RV64IM 的 `fence` 指令仅按 RISC-V 规范约束标量访存序，不等待在途 NPU 操作；标量与 NPU 之间的访存同步须使用本节定义的 `fence.mem` 或 `fence.all`。
+标量指令集采用 RISC-V RV64IM 及 Zifencei、Zicbom 扩展（`q = 11`），其算术、逻辑、比较、分支、跳转、标量访存及缓存维护指令（`fence.i`、`cbo.inval`、`cbo.clean`、`cbo.flush`）的编码与基础语义遵循 RISC-V 规范，不在本手册重复定义（未包含 Zicboz 等其余扩展）。Zicbom 的缓存块大小（`cbom-block-size`）为平台定义的 2 的幂字节（在整个有效物理地址空间内一致，典型实现为 32 字节）；有效地址 `x[rs1]` 无对齐要求（不触发 `SCALAR_MEM_MISALIGN`），超出有效物理地址空间或写回总线错误时上报同步 `SCALAR_MEM_FAULT`（锁存 `ERR_PC` 与 `ERR_ADDR = x[rs1]`）；对无标量数据缓存的实现或不可缓存区域，合法地址上的 Zicbom 指令等效为空操作。
+
+RV64IM 的 `fence`、Zifencei 的 `fence.i` 与 Zicbom 指令均仅作用于标量侧，不等待在途 NPU 操作；标量与 NPU 之间的访存同步须使用本节定义的 `fence.mem` 或 `fence.all`（若 NPU store 写入指令内存或后续需显式失效标量数据缓存块，须先完成访存同步再执行 `fence.i` 或 `cbo.inval`）。
 
 #manual-table(
   columns: (1.1fr, 0.45fr, 4.6fr),
@@ -1345,7 +1347,7 @@ for 0 <= j <= max_idx(vVal):
 
 = 指令集清单 <instructions>
 
-本章汇总全部 93 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RV64IM 规范。
+本章汇总全部 93 条 NPU 指令的格式、完整 32 位编码与定义章节。标量指令见 RISC-V RV64IM、Zifencei 与 Zicbom 规范。
 
 编码列按 bit 31 至 bit 0 排列，`0`/`1` 表示固定位或保留零位，`?` 下方标注对应操作数字段；逐元素与向量广播助记符省略 `.f32`。四种指令格式的通用位段模板如下：
 
